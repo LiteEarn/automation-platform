@@ -1,0 +1,1 @@
+"""Affiliate domain models."""

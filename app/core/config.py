@@ -1,0 +1,94 @@
+"""Application configuration module.
+
+Loads and validates configuration from config.yaml.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+
+
+class DatabaseConfig(BaseModel):
+    """Database configuration settings."""
+
+    path: str = Field(default="storage/promotions.db", description="SQLite database file path")
+
+
+class CollectorsConfig(BaseModel):
+    """Collector enablement flags."""
+
+    promobit: bool = Field(default=True, description="Enable Promobit collector")
+    pelando: bool = Field(default=True, description="Enable Pelando collector")
+    gatry: bool = Field(default=True, description="Enable Gatry collector")
+
+
+class AffiliateProviderConfig(BaseModel):
+    """Configuration for a single affiliate provider."""
+
+    enabled: bool = Field(default=True, description="Enable this provider")
+    api_key: str = Field(default="", description="API key")
+    api_secret: str = Field(default="", description="API secret")
+    configuration: dict = Field(default_factory=dict, description="Extra config")
+
+
+class AffiliateConfig(BaseModel):
+    """Affiliate engine configuration."""
+
+    providers: dict[str, AffiliateProviderConfig] = Field(
+        default_factory=lambda: {
+            "amazon": AffiliateProviderConfig(configuration={"tracking_tag": "autoplatform-20"}),
+            "shopee": AffiliateProviderConfig(),
+            "mercadolivre": AffiliateProviderConfig(),
+            "aliexpress": AffiliateProviderConfig(),
+        },
+        description="Provider configurations keyed by provider name",
+    )
+    default_campaign: str = Field(default="", description="Default campaign tag")
+    default_sub_id: str = Field(default="", description="Default sub-tracking ID")
+
+
+class LoggingConfig(BaseModel):
+    """Logging configuration settings."""
+
+    level: str = Field(default="INFO", description="Log level")
+
+
+class AppConfig(BaseModel):
+    """Root application configuration."""
+
+    database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    collectors: CollectorsConfig = Field(default_factory=CollectorsConfig)
+    affiliate: AffiliateConfig = Field(default_factory=AffiliateConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+
+
+_settings: AppConfig | None = None
+
+
+def load_config(config_path: str | Path = "config.yaml") -> AppConfig:
+    """Load configuration from a YAML file.
+
+    Args:
+        config_path: Path to the configuration file.
+
+    Returns:
+        Validated application configuration.
+    """
+    path = Path(config_path)
+    if path.exists():
+        with open(path, "r", encoding="utf-8") as f:
+            data: dict[str, Any] = yaml.safe_load(f) or {}
+        return AppConfig(**data)
+    return AppConfig()
+
+
+def get_settings() -> AppConfig:
+    """Return the global settings singleton, loading if necessary."""
+    global _settings  # noqa: PLW0603
+    if _settings is None:
+        _settings = load_config()
+    return _settings

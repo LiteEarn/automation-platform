@@ -1,0 +1,28 @@
+database:
+  path: storage/promotions.db
+
+collectors:
+  promobit: true
+  pelando: false  # Blocked by Cloudflare (HTTP 403) - enable when accessible
+  gatry: true
+
+affiliate:
+  providers:
+    amazon:
+      enabled: false
+      configuration:
+        tracking_tag: "SEU-TAG-20"  # Seu ID de Associates
+    shopee:
+      enabled: true
+      api_key: "jlpecdlu58"
+    mercadolivre:
+      enabled: true
+      api_key: "roju6542830"
+    aliexpress:
+      enabled: false
+      api_key: "SEU-AFF-ID"
+  default_campaign: ""
+  default_sub_id: ""
+
+logging:
+  level: INFO

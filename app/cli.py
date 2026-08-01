@@ -1,0 +1,667 @@
+"""CLI entry point for the Automation Platform.
+
+Usage::
+
+    python -m app.cli collect
+    python -m app.cli stats
+    python -m app.cli products
+    python -m app.cli promotions
+    python -m app.cli sources
+    python -m app.cli clean
+    python -m app.cli affiliate generate --product-id 123
+    python -m app.cli affiliate generate --all
+    python -m app.cli affiliate generate --missing
+    python -m app.cli affiliate generate --missing --provider amazon
+    python -m app.cli affiliate list
+    python -m app.cli affiliate providers
+    python -m app.cli affiliate stats
+    python -m app.cli affiliate health
+    python -m app.cli affiliate detect https://amazon.com.br/dp/B0TEST
+    python -m app.cli affiliate validate
+    python -m app.cli affiliate validate --provider amazon
+"""
+
+from __future__ import annotations
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from app.core.config import get_settings
+from app.core.logger import setup_logger
+from app.persistence.database import init_db
+from app.persistence.repositories import SQLAlchemyProductRepository, SQLAlchemyPromotionRepository
+from app.services.collector_service import CollectorService
+
+app = typer.Typer(
+    name="automation",
+    help="Automation Platform -- Deals Collector CLI",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+def _build_service() -> CollectorService:
+    """Create a CollectorService wired to the SQLite database."""
+    settings = get_settings()
+    setup_logger(settings.logging.level)
+    init_db()
+    product_repo = SQLAlchemyProductRepository()
+    promotion_repo = SQLAlchemyPromotionRepository()
+    return CollectorService(settings, product_repo, promotion_repo)
+
+
+def _build_affiliate_service():
+    """Create an AffiliateService wired to the SQLite database."""
+    from app.persistence.repositories_affiliate import (
+        SQLAlchemyAffiliateLinkRepository,
+        SQLAlchemyAffiliateProgramRepository,
+    )
+    from app.affiliate.services.affiliate_service import AffiliateService
+    from app.affiliate.services.provider_factory import build_default_factory
+
+    init_db()
+    program_repo = SQLAlchemyAffiliateProgramRepository()
+    link_repo = SQLAlchemyAffiliateLinkRepository()
+    factory = build_default_factory()
+
+    # Wire providers with credentials from DB
+    settings = get_settings()
+    for provider_name, pcfg in settings.affiliate.providers.items():
+        if pcfg.enabled:
+            program = program_repo.find_by_provider(provider_name)
+            if not program:
+                from app.affiliate.models.affiliate_program import AffiliateProgram, ProgramStatus
+                program_repo.save(AffiliateProgram(
+                    provider=provider_name,
+                    name=provider_name.title(),
+                    enabled=True,
+                    api_key=pcfg.api_key,
+                    api_secret=pcfg.api_secret,
+                    configuration=pcfg.configuration,
+                    status=ProgramStatus.ACTIVE,
+                ))
+            else:
+                try:
+                    factory.create(
+                        provider_name,
+                        api_key=program.api_key,
+                        api_secret=program.api_secret,
+                        configuration=program.configuration,
+                    )
+                except Exception:
+                    pass
+
+    return AffiliateService(program_repo, link_repo, factory)
+
+
+# ---------- Original commands ----------
+
+@app.command()
+def collect() -> None:
+    """Run all enabled collectors and persist the results."""
+    console.print("\n[bold cyan]Collecting promotions...[/]\n")
+
+    service = _build_service()
+    stats = service.run()
+
+    for cs in stats.collector_stats:
+        status = str(cs.collected)
+        console.print(f"  {cs.source.capitalize():.<20} {status}")
+
+    console.print()
+    console.print(f"  {'Products created':.<20} {stats.total_products_created}")
+    console.print(f"  {'Existing products':.<20} {stats.total_existing_products}")
+    console.print(f"  {'New promotions':.<20} {stats.total_new_promotions}")
+    console.print(f"  {'Duplicates':.<20} {stats.total_duplicates}")
+    console.print(f"  {'Execution time':.<20} {stats.execution_time:.1f}s")
+    console.print()
+    console.print("[bold green]Finished successfully.[/]\n")
+
+
+@app.command()
+def stats() -> None:
+    """Show database statistics."""
+    init_db()
+    product_repo = SQLAlchemyProductRepository()
+    promotion_repo = SQLAlchemyPromotionRepository()
+
+    table = Table(title="Database Statistics", show_header=True)
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green", justify="right")
+    table.add_row("Total Products", str(product_repo.count()))
+    table.add_row("Total Promotions", str(promotion_repo.count()))
+
+    by_source = promotion_repo.count_by_source()
+    for source, count in sorted(by_source.items()):
+        table.add_row(f"Promotions ({source})", str(count))
+
+    console.print(table)
+
+
+@app.command()
+def products() -> None:
+    """List all stored products."""
+    init_db()
+    repo = SQLAlchemyProductRepository()
+    items = repo.find_all()
+
+    if not items:
+        console.print("[yellow]No products found.[/]")
+        return
+
+    table = Table(title=f"Products ({len(items)})", show_header=True)
+    table.add_column("ID", style="dim", justify="right")
+    table.add_column("Title", max_width=50)
+    table.add_column("Store", style="cyan")
+    table.add_column("Brand", style="magenta")
+
+    for p in items:
+        table.add_row(str(p.id), p.title[:50], p.store, p.brand)
+
+    console.print(table)
+
+
+@app.command()
+def promotions() -> None:
+    """List the most recent promotions."""
+    init_db()
+    repo = SQLAlchemyPromotionRepository()
+    items = repo.find_latest(limit=30)
+
+    if not items:
+        console.print("[yellow]No promotions found.[/]")
+        return
+
+    table = Table(title=f"Latest Promotions ({len(items)})", show_header=True)
+    table.add_column("ID", style="dim", justify="right")
+    table.add_column("Source", style="cyan")
+    table.add_column("Price", style="green", justify="right")
+    table.add_column("URL", max_width=60)
+
+    for p in items:
+        price_str = f"R$ {p.current_price:.2f}" if p.current_price else "---"
+        table.add_row(str(p.id), p.source, price_str, p.promotion_url[:60])
+
+    console.print(table)
+
+
+@app.command()
+def sources() -> None:
+    """Show promotion counts grouped by source."""
+    init_db()
+    repo = SQLAlchemyPromotionRepository()
+    data = repo.count_by_source()
+
+    if not data:
+        console.print("[yellow]No data found.[/]")
+        return
+
+    table = Table(title="Promotions by Source", show_header=True)
+    table.add_column("Source", style="cyan")
+    table.add_column("Count", style="green", justify="right")
+
+    for source, count in sorted(data.items()):
+        table.add_row(source, str(count))
+
+    console.print(table)
+
+
+@app.command()
+def clean() -> None:
+    """Remove expired promotions and orphaned products."""
+    from app.persistence.models import ProductModel, PromotionModel
+    from app.persistence.database import get_session
+
+    init_db()
+    with get_session() as session:
+        try:
+            expired = (
+                session.query(PromotionModel)
+                .filter(PromotionModel.status == "expired")
+                .delete(synchronize_session="fetch")
+            )
+
+            orphan_ids = [
+                row[0]
+                for row in session.query(ProductModel.id)
+                .filter(~ProductModel.promotions.any())
+                .all()
+            ]
+            if orphan_ids:
+                session.query(ProductModel).filter(ProductModel.id.in_(orphan_ids)).delete(
+                    synchronize_session="fetch"
+                )
+
+            session.commit()
+            console.print(f"[green]Removed {expired} expired promotions and {len(orphan_ids)} orphaned products.[/]")
+        except Exception as exc:
+            session.rollback()
+            console.print(f"[red]Error during clean: {exc}[/]")
+
+
+# ---------- Affiliate commands ----------
+
+affiliate_app = typer.Typer(help="Affiliate link generation and management")
+app.add_typer(affiliate_app, name="affiliate")
+
+
+def _build_affiliate_service():
+    """Create an AffiliateService wired to the SQLite database."""
+    from app.persistence.repositories import SQLAlchemyProductRepository
+    from app.persistence.repositories_affiliate import (
+        SQLAlchemyAffiliateLinkRepository,
+        SQLAlchemyAffiliateProgramRepository,
+    )
+    from app.affiliate.services.affiliate_service import AffiliateService
+    from app.affiliate.services.provider_factory import build_default_factory
+    from app.affiliate.services.stats_service import AffiliateStatsService
+
+    init_db()
+    program_repo = SQLAlchemyAffiliateProgramRepository()
+    link_repo = SQLAlchemyAffiliateLinkRepository()
+    factory = build_default_factory()
+    stats = AffiliateStatsService()
+
+    settings = get_settings()
+    from app.affiliate.models.affiliate_program import AffiliateProgram, ProgramStatus
+    for provider_name, pcfg in settings.affiliate.providers.items():
+        if pcfg.enabled:
+            program = program_repo.find_by_provider(provider_name)
+            if not program:
+                program_repo.save(AffiliateProgram(
+                    provider=provider_name,
+                    name=provider_name.title(),
+                    enabled=True,
+                    api_key=pcfg.api_key,
+                    api_secret=pcfg.api_secret,
+                    configuration=pcfg.configuration,
+                    status=ProgramStatus.ACTIVE,
+                ))
+            else:
+                if program.api_key != pcfg.api_key or program.configuration != pcfg.configuration:
+                    program.api_key = pcfg.api_key
+                    program.api_secret = pcfg.api_secret
+                    program.configuration = pcfg.configuration
+                    program_repo.update(program)
+            try:
+                factory.create(
+                    provider_name,
+                    api_key=pcfg.api_key,
+                    api_secret=pcfg.api_secret,
+                    configuration=pcfg.configuration,
+                )
+            except Exception:
+                pass
+
+    return AffiliateService(program_repo, link_repo, factory, stats)
+
+
+def _load_all_products():
+    """Load all products from the database."""
+    from app.persistence.repositories import SQLAlchemyProductRepository
+    init_db()
+    repo = SQLAlchemyProductRepository()
+    return repo.find_all()
+
+
+def _find_product_by_id(product_id: int):
+    """Find a single product by ID."""
+    from app.persistence.repositories import SQLAlchemyProductRepository
+    init_db()
+    repo = SQLAlchemyProductRepository()
+    for p in repo.find_all():
+        if p.id == product_id:
+            return p
+    return None
+
+
+@affiliate_app.command()
+def generate(
+    product_id: int = typer.Option(None, "--product-id", help="Generate links for a specific product"),
+    provider: str = typer.Option("", "--provider", help="Target a single provider (e.g. amazon)"),
+    providers: str = typer.Option("", help="Comma-separated provider names"),
+    campaign: str = typer.Option("", help="Campaign identifier"),
+    sub_id: str = typer.Option("", help="Sub-tracking identifier"),
+    all_products: bool = typer.Option(False, "--all", help="Generate links for all products"),
+    missing: bool = typer.Option(False, "--missing", help="Only generate for products missing links"),
+) -> None:
+    """Generate affiliate links for products.
+
+    Examples:
+        automation affiliate generate --product-id 123
+        automation affiliate generate --product-id 123 --provider amazon
+        automation affiliate generate --all
+        automation affiliate generate --missing
+        automation affiliate generate --missing --provider shopee
+    """
+    service = _build_affiliate_service()
+    provider_list = [p.strip() for p in (provider or providers).split(",") if p.strip()] or None
+
+    if product_id is not None:
+        product = _find_product_by_id(product_id)
+        if product is None:
+            console.print(f"[red]Product {product_id} not found.[/]")
+            raise typer.Exit(code=1)
+
+        console.print(f"\n[bold cyan]Generating links for product {product_id}...[/]\n")
+        links = service.generate_links(product, providers=provider_list, campaign=campaign, sub_id=sub_id)
+        _display_links_table(f"Affiliate Links for Product {product_id}", links)
+        return
+
+    if all_products or missing:
+        products = _load_all_products()
+        if not products:
+            console.print("[yellow]No products found in database.[/]")
+            return
+
+        if missing:
+            console.print(f"\n[bold cyan]Generating missing links for {len(products)} products...[/]\n")
+            stats = service.generate_missing(products, provider_list, campaign, sub_id)
+        else:
+            console.print(f"\n[bold cyan]Generating links for {len(products)} products...[/]\n")
+            stats = service.generate_for_all(products, provider_list, campaign, sub_id)
+
+        _display_generation_stats(stats)
+        return
+
+    console.print("[yellow]Specify --product-id, --all, or --missing.[/]")
+    console.print("Usage: automation affiliate generate --product-id 123")
+    console.print("       automation affiliate generate --all")
+    console.print("       automation affiliate generate --missing")
+
+
+@affiliate_app.command(name="list")
+def list_links(
+    provider_filter: str = typer.Option("", "--provider", help="Filter by provider name"),
+) -> None:
+    """List stored affiliate links."""
+    from app.persistence.repositories_affiliate import SQLAlchemyAffiliateLinkRepository
+
+    init_db()
+    repo = SQLAlchemyAffiliateLinkRepository()
+
+    if provider_filter:
+        links = repo.find_by_provider(provider_filter)
+    else:
+        links = repo.find_all()
+
+    _display_links_table(f"Affiliate Links ({len(links)})", links)
+
+
+@affiliate_app.command()
+def providers() -> None:
+    """List available affiliate providers."""
+    from app.affiliate.services.provider_factory import build_default_factory
+    from app.affiliate.providers.url_detector import URLDetector
+
+    factory = build_default_factory()
+    detector = URLDetector()
+    available = factory.get_available()
+
+    table = Table(title="Registered Providers", show_header=True)
+    table.add_column("Provider", style="cyan")
+    table.add_column("Status", style="green")
+    table.add_column("URL Patterns")
+
+    for name in available:
+        patterns = detector.get_patterns(name)
+        pattern_str = ", ".join(p.replace(r"(?:www\.)?", "") for p in patterns[:3])
+        if len(patterns) > 3:
+            pattern_str += f" (+{len(patterns) - 3} more)"
+        table.add_row(name, "registered", pattern_str)
+
+    console.print(table)
+
+
+@affiliate_app.command()
+def stats() -> None:
+    """Show affiliate link statistics."""
+    from app.persistence.repositories_affiliate import SQLAlchemyAffiliateLinkRepository, SQLAlchemyAffiliateProgramRepository
+
+    init_db()
+    link_repo = SQLAlchemyAffiliateLinkRepository()
+    program_repo = SQLAlchemyAffiliateProgramRepository()
+
+    total = link_repo.count()
+    by_provider = link_repo.count_by_provider()
+    programs = program_repo.find_all()
+    enabled = [p for p in programs if p.enabled]
+
+    table = Table(title="Affiliate Statistics", show_header=True)
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green", justify="right")
+    table.add_row("Total Links", str(total))
+    table.add_row("Total Programs", str(len(programs)))
+    table.add_row("Enabled Programs", str(len(enabled)))
+
+    for prov, count in sorted(by_provider.items()):
+        table.add_row(f"Links ({prov})", str(count))
+
+    console.print(table)
+
+
+@affiliate_app.command()
+def health() -> None:
+    """Check health status of all affiliate providers."""
+    from app.affiliate.services.provider_factory import build_default_factory
+    from app.affiliate.services.health_service import HealthCheckService
+    from app.persistence.repositories_affiliate import SQLAlchemyAffiliateProgramRepository
+
+    init_db()
+    factory = build_default_factory()
+    program_repo = SQLAlchemyAffiliateProgramRepository()
+
+    # Wire providers with credentials
+    settings = get_settings()
+    for provider_name, pcfg in settings.affiliate.providers.items():
+        if pcfg.enabled:
+            program = program_repo.find_by_provider(provider_name)
+            if program:
+                try:
+                    factory.create(
+                        provider_name,
+                        api_key=program.api_key,
+                        api_secret=program.api_secret,
+                        configuration=program.configuration,
+                    )
+                except Exception:
+                    pass
+
+    health_service = HealthCheckService(factory)
+    report = health_service.check_all()
+
+    table = Table(title="Provider Health", show_header=True)
+    table.add_column("Provider", style="cyan")
+    table.add_column("Status")
+    table.add_column("Credentials")
+    table.add_column("Latency", justify="right")
+    table.add_column("Error")
+
+    for ph in report.providers:
+        status_style = "green" if ph.is_healthy else ("yellow" if ph.status == "no_credentials" else "red")
+        status_text = ph.status
+        cred_text = "valid" if ph.credentials_valid else "invalid"
+        latency_text = f"{ph.latency_ms:.0f}ms" if ph.latency_ms > 0 else "-"
+        error_text = ph.error[:40] if ph.error else ""
+
+        table.add_row(ph.provider, f"[{status_style}]{status_text}[/]", cred_text, latency_text, error_text)
+
+    console.print(table)
+    console.print(f"\n  {report.healthy_count}/{report.total_count} providers healthy\n")
+
+
+@affiliate_app.command()
+def detect(
+    url: str = typer.Argument(help="URL to detect provider for"),
+) -> None:
+    """Detect which affiliate provider matches a URL."""
+    from app.affiliate.providers.url_detector import URLDetector
+    from app.affiliate.providers.link_resolver import LinkResolver
+
+    detector = URLDetector()
+    resolver = LinkResolver()
+
+    provider = detector.detect(url)
+    is_short = resolver.is_short_url(url)
+
+    table = Table(title="URL Detection", show_header=True)
+    table.add_column("Property", style="cyan")
+    table.add_column("Value")
+
+    table.add_row("URL", url[:80])
+    table.add_row("Provider", provider or "unknown")
+    table.add_row("Short URL", "yes" if is_short else "no")
+
+    if is_short:
+        resolved = resolver.resolve(url)
+        table.add_row("Resolved URL", resolved[:80])
+
+    console.print(table)
+
+
+@affiliate_app.command()
+def validate(
+    provider: str = typer.Option("", "--provider", help="Validate only a specific provider"),
+    link_id: int = typer.Option(None, "--link-id", help="Validate a specific link by ID"),
+) -> None:
+    """Validate affiliate links by checking HTTP status and affiliate params.
+
+    Makes HTTP HEAD requests to each link, follows redirects, and verifies
+    that affiliate tracking parameters are present in the final URL.
+
+    Examples:
+        automation affiliate validate
+        automation affiliate validate --provider amazon
+        automation affiliate validate --link-id 42
+    """
+    from app.persistence.repositories_affiliate import SQLAlchemyAffiliateLinkRepository
+    from app.affiliate.services.validation_service import ValidationService
+
+    init_db()
+    link_repo = SQLAlchemyAffiliateLinkRepository()
+
+    if link_id:
+        link = link_repo.find_by_product(link_id)
+        if not link:
+            console.print(f"[red]Link {link_id} not found.[/]")
+            raise typer.Exit(code=1)
+        links = link
+    else:
+        if provider:
+            links = link_repo.find_by_provider(provider)
+        else:
+            links = link_repo.find_all()
+
+    if not links:
+        console.print("[yellow]No affiliate links found to validate.[/]")
+        return
+
+    console.print(f"\n[bold cyan]Validating {len(links)} affiliate links...[/]\n")
+
+    validation_service = ValidationService(timeout=10.0, max_workers=10)
+    providers_filter = [provider] if provider else None
+    report = validation_service.validate_all(links, providers=providers_filter)
+
+    _display_validation_report(report)
+
+
+def _display_validation_report(report) -> None:
+    """Display validation results grouped by provider."""
+    from rich.panel import Panel
+
+    by_provider = report.by_provider
+
+    table = Table(title="Validation Results by Provider", show_header=True)
+    table.add_column("Provider", style="cyan")
+    table.add_column("Total", justify="right")
+    table.add_column("Valid", justify="right", style="green")
+    table.add_column("Broken", justify="right", style="red")
+    table.add_column("Missing Param", justify="right", style="yellow")
+
+    for prov_name, results in sorted(by_provider.items()):
+        total = len(results)
+        valid = sum(1 for r in results if r.is_valid)
+        broken = sum(1 for r in results if r.is_broken)
+        missing = sum(1 for r in results if not r.param_present and not r.is_broken)
+        table.add_row(
+            prov_name,
+            str(total),
+            str(valid),
+            str(broken) if broken else "-",
+            str(missing) if missing else "-",
+        )
+
+    console.print(table)
+    console.print()
+
+    console.print(f"  {'Total links':.<25} {report.total}")
+    console.print(f"  {'Valid':.<25} [green]{report.valid_count}[/]")
+    console.print(f"  {'Broken':.<25} [red]{report.broken_count}[/]" if report.broken_count else f"  {'Broken':.<25} 0")
+    console.print(f"  {'Missing param':.<25} [yellow]{report.missing_param_count}[/]" if report.missing_param_count else f"  {'Missing param':.<25} 0")
+    console.print()
+
+    if report.broken_count > 0 or report.missing_param_count > 0:
+        console.print("[bold]Issues found:[/]")
+        for r in report.results:
+            if r.is_broken:
+                console.print(f"  [red]BROKEN[/] link {r.link_id} ({r.provider}): {r.error}")
+            elif not r.param_present:
+                console.print(f"  [yellow]NO PARAM[/] link {r.link_id} ({r.provider}): param not in final URL")
+
+    console.print("[bold green]Validation complete.[/]\n")
+
+
+def _display_links_table(title: str, links: list) -> None:
+    """Display a table of affiliate links."""
+    if not links:
+        console.print("[yellow]No affiliate links found.[/]")
+        return
+
+    table = Table(title=title, show_header=True)
+    table.add_column("ID", style="dim", justify="right")
+    table.add_column("Product", justify="right")
+    table.add_column("Provider", style="cyan")
+    table.add_column("Campaign", style="magenta")
+    table.add_column("URL", max_width=50)
+
+    for link in links:
+        table.add_row(
+            str(link.id), str(link.product_id), link.provider,
+            link.campaign or "-", link.affiliate_url[:50],
+        )
+
+    console.print(table)
+
+
+def _display_generation_stats(stats) -> None:
+    """Display generation statistics."""
+    console.print()
+    console.print(f"  {'Products processed':.<25} {stats.products_processed}")
+    console.print(f"  {'Products skipped':.<25} {stats.products_skipped}")
+    console.print(f"  {'Links created':.<25} {stats.links_created}")
+    console.print(f"  {'Cache hits':.<25} {stats.cache_hits}")
+    console.print(f"  {'Errors':.<25} {stats.errors}")
+    console.print(f"  {'Execution time':.<25} {stats.execution_time:.2f}s")
+    console.print()
+
+    if stats.provider_stats:
+        table = Table(title="Provider Breakdown", show_header=True)
+        table.add_column("Provider", style="cyan")
+        table.add_column("Links", justify="right")
+        table.add_column("Cache Hits", justify="right")
+        table.add_column("Errors", justify="right")
+        table.add_column("Avg Time", justify="right")
+
+        for name, ps in stats.provider_stats.items():
+            table.add_row(
+                name, str(ps.links_generated), str(ps.cache_hits),
+                str(ps.errors), f"{ps.avg_time:.4f}s",
+            )
+        console.print(table)
+
+    console.print("[bold green]Finished successfully.[/]\n")
+
+
+if __name__ == "__main__":
+    app()
