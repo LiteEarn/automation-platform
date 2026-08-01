@@ -44,11 +44,15 @@ class FakeSession:
     def __init__(self, handler):
         self._handler = handler
         self.headers = {}
+        self.head_calls = 0
+        self.get_calls = 0
 
     def head(self, url, **kwargs):  # noqa: ANN001
+        self.head_calls += 1
         return self._handler("head", url)
 
     def get(self, url, **kwargs):  # noqa: ANN001
+        self.get_calls += 1
         return self._handler("get", url)
 
 
@@ -123,7 +127,7 @@ class TestCanonicalUrlResolver:
         def handler(method: str, url: str) -> FakeResponse:
             raise requests.exceptions.Timeout("timed out")
 
-        resolver = CanonicalUrlResolver(session=FakeSession(handler))
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), max_retries=0)
         result = resolver.resolve("https://bit.ly/abc")
 
         assert not result.ok
@@ -134,7 +138,7 @@ class TestCanonicalUrlResolver:
         def handler(method: str, url: str) -> FakeResponse:
             raise requests.exceptions.Timeout("timed out")
 
-        resolver = CanonicalUrlResolver(session=FakeSession(handler))
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), max_retries=0)
         result = resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
 
         # A real store URL must not be flapped into pending on a transient
@@ -585,3 +589,280 @@ class TestProductModel:
         assert product.store_url == "https://a.com/x"
         assert product.original_url == ""
         assert product.resolution_status == "resolved"
+
+
+# ---------------------------------------------------------------------------
+# TTL cache
+# ---------------------------------------------------------------------------
+
+
+class TestResolverCache:
+    def test_cache_avoids_second_resolution(self) -> None:
+        state = {"head_calls": 0}
+
+        def handler(method: str, url: str) -> FakeResponse:
+            state["head_calls"] += 1
+            return _ok(url)
+
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), cache_ttl=3600.0)
+
+        first = resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+        second = resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+
+        assert first is second
+        assert state["head_calls"] == 1
+        assert resolver.get_metrics().cached == 1
+        assert resolver.get_metrics().resolved == 1
+
+    def test_cache_expires_after_ttl(self) -> None:
+        import time
+
+        state = {"head_calls": 0}
+
+        def handler(method: str, url: str) -> FakeResponse:
+            state["head_calls"] += 1
+            return _ok(url)
+
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), cache_ttl=0.05)
+
+        resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+        assert state["head_calls"] == 1
+
+        time.sleep(0.07)
+        resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+        assert state["head_calls"] == 2
+
+    def test_cache_disabled_when_ttl_zero(self) -> None:
+        state = {"head_calls": 0}
+
+        def handler(method: str, url: str) -> FakeResponse:
+            state["head_calls"] += 1
+            return _ok(url)
+
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), cache_ttl=0.0)
+
+        resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+        resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+
+        assert state["head_calls"] == 2
+        assert resolver.get_metrics().cached == 0
+
+    def test_failures_are_not_cached(self) -> None:
+        state = {"head_calls": 0}
+
+        def handler(method: str, url: str) -> FakeResponse:
+            state["head_calls"] += 1
+            raise requests.exceptions.Timeout("timed out")
+
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), cache_ttl=3600.0, max_retries=0)
+
+        resolver.resolve("https://bit.ly/abc")
+        resolver.resolve("https://bit.ly/abc")
+
+        assert state["head_calls"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Metrics
+# ---------------------------------------------------------------------------
+
+
+class TestResolverMetrics:
+    def test_outcome_counters(self) -> None:
+        resolver = CanonicalUrlResolver(session=FakeSession(lambda m, u: _ok(u)), cache_ttl=0.0)
+
+        resolver.resolve("https://www.amazon.com.br/dp/B0TEST")  # resolved
+        resolver.resolve("")  # invalid
+        resolver.resolve("not a url")  # invalid
+
+        metrics = resolver.get_metrics()
+        assert metrics.resolved == 1
+        assert metrics.failed == 2
+        assert metrics.invalid_urls == 2
+        assert metrics.average_resolution_time >= 0
+
+    def test_timeout_counter(self) -> None:
+        def handler(method: str, url: str) -> FakeResponse:
+            raise requests.exceptions.Timeout("timed out")
+
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), cache_ttl=0.0, max_retries=0)
+        result = resolver.resolve("https://bit.ly/abc")
+
+        assert not result.ok
+        assert result.reason == "timeout"
+        assert resolver.get_metrics().timeouts == 1
+        assert resolver.get_metrics().failed == 1
+
+    def test_redirect_loop_counter(self) -> None:
+        def handler(method: str, url: str) -> FakeResponse:
+            return FakeResponse(302, {"Location": "https://www.amazon.com.br/loop"}, url=url)
+
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), cache_ttl=0.0, max_retries=0)
+        result = resolver.resolve("https://www.amazon.com.br/start")
+
+        assert result.reason == "redirect_loop"
+        assert resolver.get_metrics().redirect_loops == 1
+
+    def test_aggregator_counter(self) -> None:
+        def handler(method: str, url: str) -> FakeResponse:
+            if url == "https://x.com/a":
+                return FakeResponse(302, {"Location": "https://promobit.com.br/ofertas/1"}, url=url)
+            return _ok(url)
+
+        resolver = CanonicalUrlResolver(session=FakeSession(handler), cache_ttl=0.0)
+        result = resolver.resolve("https://x.com/a")
+
+        assert result.reason == "aggregator"
+        assert resolver.get_metrics().aggregator_urls == 1
+
+    def test_metrics_dict_exposes_required_keys(self) -> None:
+        resolver = CanonicalUrlResolver(session=FakeSession(lambda m, u: _ok(u)), cache_ttl=0.0)
+        resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+
+        data = resolver.get_metrics_dict()
+        for key in (
+            "resolved",
+            "failed",
+            "cached",
+            "timeouts",
+            "redirect_loops",
+            "invalid_urls",
+            "aggregator_urls",
+            "average_resolution_time",
+        ):
+            assert key in data
+
+    def test_reset_metrics(self) -> None:
+        resolver = CanonicalUrlResolver(session=FakeSession(lambda m, u: _ok(u)), cache_ttl=0.0)
+        resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+        assert resolver.get_metrics().resolved == 1
+
+        resolver.reset_metrics()
+        assert resolver.get_metrics().resolved == 0
+
+
+# ---------------------------------------------------------------------------
+# Retry policy
+# ---------------------------------------------------------------------------
+
+
+class TestResolverRetry:
+    def test_retries_transient_failures_then_succeeds(self) -> None:
+        state = {"calls": 0}
+
+        def handler(method: str, url: str) -> FakeResponse:
+            state["calls"] += 1
+            if state["calls"] <= 2:
+                raise requests.exceptions.ConnectionError("down")
+            return _ok(url)
+
+        session = FakeSession(handler)
+        resolver = CanonicalUrlResolver(session=session, max_retries=2, retry_backoff=0.0)
+
+        result = resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+
+        assert result.ok
+        assert session.head_calls == 3
+
+    def test_exhausts_retries_marks_pending(self) -> None:
+        def handler(method: str, url: str) -> FakeResponse:
+            raise requests.exceptions.Timeout("timed out")
+
+        session = FakeSession(handler)
+        resolver = CanonicalUrlResolver(session=session, max_retries=2, retry_backoff=0.0)
+
+        result = resolver.resolve("https://bit.ly/abc")
+
+        assert not result.ok
+        assert result.reason == "timeout"
+        assert session.head_calls == 3
+
+    def test_store_url_kept_canonical_after_retries(self) -> None:
+        def handler(method: str, url: str) -> FakeResponse:
+            raise requests.exceptions.Timeout("timed out")
+
+        session = FakeSession(handler)
+        resolver = CanonicalUrlResolver(session=session, max_retries=2, retry_backoff=0.0)
+
+        result = resolver.resolve("https://www.amazon.com.br/dp/B0TEST")
+
+        assert result.ok
+        assert result.reason == "kept_canonical"
+        assert session.head_calls == 3
+
+    def test_no_retry_when_max_retries_zero(self) -> None:
+        def handler(method: str, url: str) -> FakeResponse:
+            raise requests.exceptions.ConnectionError("down")
+
+        session = FakeSession(handler)
+        resolver = CanonicalUrlResolver(session=session, max_retries=0, retry_backoff=0.0)
+
+        result = resolver.resolve("https://bit.ly/abc")
+
+        assert not result.ok
+        assert result.reason == "connection_error"
+        assert session.head_calls == 1
+
+
+# ---------------------------------------------------------------------------
+# Strategy pattern
+# ---------------------------------------------------------------------------
+
+
+class TestResolverStrategies:
+    def test_amazon_strategy_canonicalizes_asin(self) -> None:
+        from app.services.url_resolution_strategies import AmazonResolutionStrategy
+
+        strategy = AmazonResolutionStrategy()
+        assert (
+            strategy.canonicalize("https://www.amazon.com.br/gp/product/B0TESTPROD?utm_source=x")
+            == "https://www.amazon.com.br/dp/B0TESTPROD"
+        )
+
+    def test_strategy_selection_by_domain(self) -> None:
+        resolver = CanonicalUrlResolver(session=FakeSession(lambda m, u: _ok(u)), cache_ttl=0.0)
+
+        assert resolver._select_strategy("https://www.amazon.com.br/x").name == "amazon"
+        assert resolver._select_strategy("https://www.shopee.com.br/x").name == "shopee"
+        assert resolver._select_strategy("https://www.mercadolivre.com.br/x").name == "mercadolivre"
+        assert resolver._select_strategy("https://kabum.com.br/x").name == "generic"
+
+    def test_custom_strategy_injected(self) -> None:
+        from app.services.url_resolution_strategies import BaseResolutionStrategy
+
+        class CustomStrategy(BaseResolutionStrategy):
+            name = "custom"
+
+            def matches(self, url: str) -> bool:
+                return "custom.com" in url
+
+            def canonicalize(self, url: str) -> str:
+                return "https://custom.example/clean"
+
+        resolver = CanonicalUrlResolver(
+            session=FakeSession(lambda m, u: _ok(u)),
+            cache_ttl=0.0,
+            strategies=[CustomStrategy()],
+        )
+
+        result = resolver.resolve("https://www.custom.com/product?utm_source=x")
+
+        assert result.ok
+        assert result.resolved_url == "https://custom.example/clean"
+
+    def test_provider_specific_resolution_unchanged(self) -> None:
+        # Existing consumers must keep receiving the same canonical output.
+        resolver = CanonicalUrlResolver(session=FakeSession(lambda m, u: _ok(u)), cache_ttl=0.0)
+
+        assert (
+            resolver.resolve("https://www.amazon.com.br/dp/B0TEST?utm_source=x").resolved_url
+            == "https://www.amazon.com.br/dp/B0TEST"
+        )
+        assert (
+            resolver.resolve("https://www.shopee.com.br/product/123?gclid=x").resolved_url
+            == "https://www.shopee.com.br/product/123"
+        )
+        assert (
+            resolver.resolve("https://www.mercadolivre.com.br/MLA-123?utm_campaign=x").resolved_url
+            == "https://www.mercadolivre.com.br/MLA-123"
+        )
