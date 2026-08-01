@@ -51,6 +51,27 @@ class AffiliateConfig(BaseModel):
     default_sub_id: str = Field(default="", description="Default sub-tracking ID")
 
 
+class QualityConfig(BaseModel):
+    """Quality Engine configuration."""
+
+    minimum_score: float = Field(default=70.0, description="Minimum overall score for a report to pass")
+    engine_version: str = Field(default="1.0.0", description="Quality engine version")
+    weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "canonical_url": 20.0,
+            "product_title": 15.0,
+            "price": 15.0,
+            "image": 10.0,
+            "store": 10.0,
+            "category": 5.0,
+            "promotion": 10.0,
+            "duplicate": 10.0,
+            "affiliate_eligibility": 5.0,
+        },
+        description="Validator weights (must sum to 100 for the default set)",
+    )
+
+
 class LoggingConfig(BaseModel):
     """Logging configuration settings."""
 
@@ -63,6 +84,7 @@ class AppConfig(BaseModel):
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     collectors: CollectorsConfig = Field(default_factory=CollectorsConfig)
     affiliate: AffiliateConfig = Field(default_factory=AffiliateConfig)
+    quality: QualityConfig = Field(default_factory=QualityConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
 

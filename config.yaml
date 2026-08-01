@@ -24,5 +24,19 @@ affiliate:
   default_campaign: ""
   default_sub_id: ""
 
+quality:
+  minimum_score: 70
+  engine_version: "1.0.0"
+  weights:
+    canonical_url: 20
+    product_title: 15
+    price: 15
+    image: 10
+    store: 10
+    category: 5
+    promotion: 10
+    duplicate: 10
+    affiliate_eligibility: 5
+
 logging:
   level: INFO
