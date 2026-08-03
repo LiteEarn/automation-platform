@@ -50,6 +50,11 @@ automation-platform/
 │   │   ├── collector_service.py
 │   │   ├── canonical_url_resolver.py   # Canonical URL resolution (STORY-003)
 │   │   └── url_resolution_strategies.py # Marketplace-specific strategies
+│   ├── telegram/            # Telegram Publisher (Module 04 / STORY-004)
+│   │   ├── models/          # PromotionPost entity + PostStatus
+│   │   ├── providers/       # TelegramBot contract, HTTP + fake bots
+│   │   ├── repositories/    # Abstract PostRepository interface
+│   │   └── services/        # formatter, publisher, scheduler
 │   ├── quality/             # Quality Engine (Module 03)
 │   │   ├── domain/          # QualityReport, QualityStatus, ValidationResult
 │   │   ├── validators/      # 9 independent Strategy-pattern checks
@@ -59,9 +64,10 @@ automation-platform/
 │   │   └── repositories/    # Abstract QualityReportRepository interface
 │   ├── persistence/         # SQLAlchemy implementation
 │   │   ├── database.py      # Engine & session management
-│   │   ├── models.py        # ORM models
+│   │   ├── models.py        # ORM models (incl. telegram_posts)
 │   │   ├── repositories.py  # Repository implementations
-│   │   └── repositories_quality.py  # QualityReport SQLAlchemy repository
+│   │   ├── repositories_quality.py  # QualityReport SQLAlchemy repository
+│   │   └── repositories_telegram.py # Telegram post SQLAlchemy repository
 │   ├── core/                # Shared utilities
 │   │   ├── config.py        # YAML configuration
 │   │   ├── logger.py        # Loguru setup
@@ -162,6 +168,48 @@ else `invalid`. A report **passes** when `overall_score ≥ minimum_score`
 4. Add a weight under `quality.weights` in `config.yaml`.
 5. Add tests in `tests/test_quality_validators.py`.
 
+## Module 04 — Telegram Publisher
+
+Publishes promotion posts to a Telegram bot/channel and tracks each post's
+status (`queued`, `sending`, `sent`, `failed`). Command `/promo` sends a
+promotion immediately; `/schedule` queues it for a future time.
+
+```bash
+python -m app.cli telegram promo 123              # send promotion 123 now
+python -m app.cli telegram promo 123 --chat-id "@channel"
+python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"  # queue it
+python -m app.cli telegram schedule 123           # queue as due-now
+python -m app.cli telegram send-due               # dispatch due queued posts
+python -m app.cli telegram status                 # tracked statuses
+```
+
+- **Contract**: external integration goes through `TelegramBot`
+  (`app/telegram/providers/base.py`). `HTTPTelegramBot` calls the Telegram
+  Bot API (timeout + retries with backoff); `FakeTelegramBot` is a
+  deterministic in-memory implementation used in tests and dry-run mode.
+- **Dry-run**: when `telegram.enabled` is false or no bot token is
+  configured, the CLI uses `FakeTelegramBot` and logs a warning — it never
+  fails on an unconfigured setup.
+- **Tracking**: every post is persisted to `telegram_posts` with its status,
+  attempt count, sent time and the last error, so `/status` reflects reality.
+- **Error handling**: send failures are caught, logged via Loguru and the
+  post is marked `failed` with the error message; they never crash the CLI.
+
+### Telegram configuration (`config.yaml`)
+
+```yaml
+telegram:
+  enabled: false          # set true once a bot token is provided
+  bot_token: ""           # SECRET: never commit a real token
+  chat_id: ""             # default destination chat/channel id
+  parse_mode: HTML
+  request_timeout: 15.0
+  max_retries: 3
+```
+
+The automated background trigger that dispatches `send-due` automatically is
+the next Story (Promo Scheduler).
+
 ## Installation
 
 ```bash
@@ -199,6 +247,14 @@ quality:
     duplicate: 10
     affiliate_eligibility: 5
 
+telegram:
+  enabled: false              # set true once a bot token is provided
+  bot_token: ""               # SECRET: never commit a real token
+  chat_id: ""                 # default destination chat/channel id
+  parse_mode: HTML
+  request_timeout: 15.0
+  max_retries: 3
+
 logging:
   level: INFO
 ```
@@ -231,6 +287,12 @@ python -m app.cli quality run --product-id 5
 python -m app.cli quality stats
 python -m app.cli quality report --product-id 5
 python -m app.cli quality product 5
+
+# Telegram Publisher
+python -m app.cli telegram promo 123
+python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"
+python -m app.cli telegram send-due
+python -m app.cli telegram status
 ```
 
 ## How to Create a New Collector

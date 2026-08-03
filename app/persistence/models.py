@@ -110,6 +110,30 @@ class AffiliateLinkModel(Base):
         return f"<AffiliateLinkModel id={self.id} provider={self.provider!r}>"
 
 
+class TelegramPostModel(Base):
+    """SQLAlchemy model for the ``telegram_posts`` table."""
+
+    __tablename__ = "telegram_posts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    promotion_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("promotions.id"), nullable=False, index=True
+    )
+    chat_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    telegram_message_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    def __repr__(self) -> str:
+        return f"<TelegramPostModel id={self.id} promotion_id={self.promotion_id} status={self.status}>"
+
+
 class QualityReportModel(Base):
     """SQLAlchemy model for the ``quality_reports`` table."""
 

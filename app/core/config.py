@@ -72,6 +72,17 @@ class QualityConfig(BaseModel):
     )
 
 
+class TelegramConfig(BaseModel):
+    """Telegram Publisher configuration."""
+
+    enabled: bool = Field(default=False, description="Enable Telegram publishing")
+    bot_token: str = Field(default="", description="Telegram bot token (secret, never committed)")
+    chat_id: str = Field(default="", description="Default destination chat/channel id")
+    parse_mode: str = Field(default="HTML", description="Telegram parse mode (HTML/Markdown)")
+    request_timeout: float = Field(default=15.0, description="HTTP request timeout in seconds")
+    max_retries: int = Field(default=3, description="Send retry count for the HTTP bot")
+
+
 class LoggingConfig(BaseModel):
     """Logging configuration settings."""
 
@@ -85,6 +96,7 @@ class AppConfig(BaseModel):
     collectors: CollectorsConfig = Field(default_factory=CollectorsConfig)
     affiliate: AffiliateConfig = Field(default_factory=AffiliateConfig)
     quality: QualityConfig = Field(default_factory=QualityConfig)
+    telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
 

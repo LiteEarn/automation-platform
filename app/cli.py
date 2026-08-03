@@ -25,11 +25,17 @@ Usage::
     python -m app.cli quality stats
     python -m app.cli quality report --product-id 123
     python -m app.cli quality product 123
+    python -m app.cli telegram promo 123
+    python -m app.cli telegram promo 123 --chat-id "@channel"
+    python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"
+    python -m app.cli telegram send-due
+    python -m app.cli telegram status
 """
 
 from __future__ import annotations
 
 import typer
+from loguru import logger
 from rich.console import Console
 from rich.table import Table
 
@@ -908,6 +914,190 @@ def _display_single_report(report) -> None:
         console.print(check_table)
 
     console.print()
+
+
+# ---------- Telegram commands ----------
+
+telegram_app = typer.Typer(help="Telegram Publisher: send and schedule promotion posts")
+app.add_typer(telegram_app, name="telegram")
+
+
+def _build_telegram_service():
+    """Create the Telegram publisher/scheduler wired to the database.
+
+    Uses a real HTTP bot when ``telegram.enabled`` is true and a bot token is
+    configured; otherwise falls back to a fake (dry-run) bot so the CLI never
+    crashes on an unconfigured setup.
+    """
+    from app.persistence.repositories_telegram import SQLAlchemyPostRepository
+    from app.telegram.providers.fake import FakeTelegramBot
+    from app.telegram.providers.requests_bot import HTTPTelegramBot
+    from app.telegram.services.publisher import TelegramPublisherService
+    from app.telegram.services.scheduler import PromoScheduler
+
+    init_db()
+    settings = get_settings()
+    cfg = settings.telegram
+    post_repo = SQLAlchemyPostRepository()
+
+    if cfg.enabled and cfg.bot_token:
+        bot = HTTPTelegramBot(
+            cfg.bot_token,
+            timeout=cfg.request_timeout,
+            max_retries=cfg.max_retries,
+        )
+    else:
+        bot = FakeTelegramBot()
+        logger.warning(
+            "Telegram not configured (telegram.enabled=false or empty bot_token); "
+            "using a fake dry-run bot"
+        )
+
+    publisher = TelegramPublisherService(
+        bot,
+        post_repo,
+        chat_id=cfg.chat_id,
+        parse_mode=cfg.parse_mode,
+    )
+    scheduler = PromoScheduler(publisher)
+    return publisher, scheduler
+
+
+def _load_promotion_with_product(promotion_id: int):
+    """Load a promotion and its product by promotion id, or ``(None, None)``."""
+    from app.persistence.repositories import (
+        SQLAlchemyProductRepository,
+        SQLAlchemyPromotionRepository,
+    )
+
+    init_db()
+    promo_repo = SQLAlchemyPromotionRepository()
+    product_repo = SQLAlchemyProductRepository()
+
+    promotion = next((p for p in promo_repo.find_all() if p.id == promotion_id), None)
+    if promotion is None:
+        return None, None
+    product = next((p for p in product_repo.find_all() if p.id == promotion.product_id), None)
+    return promotion, product
+
+
+def _parse_scheduled_at(value: str) -> datetime:
+    """Parse an ``--at`` value (``YYYY-MM-DD[ HH:MM[:SS]]``) into an aware UTC datetime."""
+    from datetime import datetime, timezone
+
+    text = value.strip().replace("T", " ")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(
+            f'Invalid --at value {value!r}; use "YYYY-MM-DD[ HH:MM[:SS]]" (UTC when no tz)'
+        ) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+@telegram_app.command("promo")
+def telegram_promo(
+    promotion_id: int = typer.Argument(help="Promotion ID to post"),
+    chat_id: str = typer.Option("", "--chat-id", help="Target chat/channel (overrides config)"),
+) -> None:
+    """Send a promotion post to Telegram immediately.
+
+    Examples:
+        automation telegram promo 123
+        automation telegram promo 123 --chat-id "@channel"
+    """
+    publisher, _ = _build_telegram_service()
+    promotion, product = _load_promotion_with_product(promotion_id)
+    if promotion is None:
+        console.print(f"[red]Promotion {promotion_id} not found.[/]")
+        raise typer.Exit(code=1)
+
+    console.print(f"\n[bold cyan]Publishing promotion {promotion_id} to Telegram...[/]\n")
+    post = publisher.publish(promotion, product=product, chat_id=chat_id)
+    _display_post_result(post)
+
+
+@telegram_app.command("schedule")
+def telegram_schedule(
+    promotion_id: int = typer.Argument(help="Promotion ID to schedule"),
+    at: str = typer.Option("", "--at", help='Send time "YYYY-MM-DD[ HH:MM[:SS]]" (UTC when no tz)'),
+    chat_id: str = typer.Option("", "--chat-id", help="Target chat/channel (overrides config)"),
+) -> None:
+    """Queue a promotion post to be sent later.
+
+    Examples:
+        automation telegram schedule 123 --at "2026-08-02 18:00"
+        automation telegram schedule 123
+    """
+    promotion, product = _load_promotion_with_product(promotion_id)
+    if promotion is None:
+        console.print(f"[red]Promotion {promotion_id} not found.[/]")
+        raise typer.Exit(code=1)
+
+    try:
+        scheduled_at = _parse_scheduled_at(at) if at else None
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"\n[bold cyan]Scheduling promotion {promotion_id}...[/]\n")
+
+    _, scheduler = _build_telegram_service()
+    post = scheduler.queue(
+        promotion,
+        product=product,
+        chat_id=chat_id,
+        scheduled_at=scheduled_at,
+    )
+    _display_post_result(post)
+
+
+@telegram_app.command("send-due")
+def telegram_send_due() -> None:
+    """Send every queued promotion post that is due."""
+    _, scheduler = _build_telegram_service()
+    console.print("\n[bold cyan]Dispatching due Telegram posts...[/]\n")
+    dispatched = scheduler.dispatch_due()
+
+    if not dispatched:
+        console.print("[yellow]No due posts to dispatch.[/]")
+        return
+
+    for post in dispatched:
+        _display_post_result(post)
+    console.print(f"\n[bold green]Dispatched {len(dispatched)} post(s).[/]\n")
+
+
+@telegram_app.command("status")
+def telegram_status() -> None:
+    """Show the tracked status of Telegram posts."""
+    from app.persistence.repositories_telegram import SQLAlchemyPostRepository
+
+    init_db()
+    repo = SQLAlchemyPostRepository()
+    counts = repo.count_by_status()
+    total = repo.count()
+
+    table = Table(title=f"Telegram Posts ({total})", show_header=True)
+    table.add_column("Status", style="cyan")
+    table.add_column("Count", style="green", justify="right")
+
+    for status in ("queued", "sending", "sent", "failed"):
+        table.add_row(status, str(counts.get(status, 0)))
+
+    console.print(table)
+
+
+def _display_post_result(post) -> None:
+    """Display the outcome of a single Telegram post."""
+    if post.status.value == "sent":
+        console.print(f"[green]Sent[/] post {post.id} to {post.chat_id} (message {post.telegram_message_id}).")
+    elif post.status.value == "queued":
+        when = post.scheduled_at.strftime("%Y-%m-%d %H:%M UTC") if post.scheduled_at else "when due"
+        console.print(f"[yellow]Queued[/] post {post.id} for {post.chat_id} ({when}).")
+    else:
+        console.print(f"[red]Failed[/] post {post.id} to {post.chat_id}: {post.error}")
 
 
 if __name__ == "__main__":
