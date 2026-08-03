@@ -1,40 +1,43 @@
-# Report: Story-006 — Affiliate Link Generator
+# Report: Story-007 — Commission Tracker
 
 **Type:** Implementation / Story
 
 ## Summary
-Added an affiliate link generator that resolves a monetized URL for a product —
-preferring an existing active link, falling back to any stored link, and finally
-generating a new one via the affiliate engine. The resolved URL is embedded as a
-clickable "Comprar" buy link in Telegram promotion posts, threaded through the
-publisher, formatter, scheduler, and CLI (`telegram promo` / `telegram schedule`),
-and persisted on the post model and its DB column.
+Added a Commission Tracker that records affiliate commissions (the MVP's "first
+commission") and reports what has been earned. Commissions are persisted to a
+new `affiliate_commissions` table tied to the affiliate link, product, promotion
+and Telegram post where known; recording is idempotent by provider reference and
+statuses track the lifecycle (`pending`, `confirmed`, `paid`, `voided`). New
+`commission` CLI commands (`add`, `list`, `status`, `stats`) let operators
+record and report earnings.
 
 ## Work performed
-- Commit `29716e7` (`feature/affiliate-link-generator`, pushed)
-- New `app/affiliate/services/link_generator.py` — `AffiliateLinkGenerator`
-- `app/telegram/services/publisher.py`, `message_formatter.py`, `scheduler.py` —
-  `affiliate_url` threading (HTML-escaped)
-- `app/telegram/models/promotion_post.py`, `app/persistence/models.py`,
-  `app/persistence/repositories_telegram.py` — `affiliate_url` persistence
-- `app/cli.py` — `_resolve_affiliate_url(product)` wired into promo/schedule
-- `README.md` — module + folder tree updates
-- Tests: new `test_affiliate_link_generator.py` (7); extended formatter,
-  publisher, scheduler, repository, and CLI tests (9)
+- New `app/affiliate/models/affiliate_commission.py` — `AffiliateCommission` +
+  `CommissionStatus`
+- `app/affiliate/repositories/base.py` — `AffiliateCommissionRepository` contract
+- `app/persistence/models.py` — `AffiliateCommissionModel` (`affiliate_commissions`)
+- `app/persistence/repositories_affiliate.py` — `SQLAlchemyAffiliateCommissionRepository`
+- New `app/affiliate/services/commission_tracker.py` — `CommissionTracker` service
+- `app/core/config.py` + `config.yaml` — `commission.default_currency`
+- `app/cli.py` — `commission` group (`add`/`list`/`status`/`stats`) + `_build_commission_service`
+- `README.md` — Module 05 section, CLI commands, config block, folder tree
+- Tests: `test_commission_entities.py` (4), `test_commission_tracker.py` (12),
+  `test_commission_repository.py` (13), `test_commission_cli.py` (9)
 
 ## Tests
 - **Command run:** `python -m pytest tests/ -q`
-- **Result:** 397 passed
-- **Coverage:** 78%
+- **Result:** 433 passed
+- **Coverage:** 79%
 
 ## Metrics
-- Tests added: 16
-- Story status: ✅ DONE
+- Tests added: 36
+- Story status: 🟡 IN_PROGRESS (→ 🟣 REVIEW at /review)
 
 ## Next Story
-Story-007 — Commission Tracker, from roadmap.md
+Story-007 — Commission Tracker (current); Story-008 — Admin dashboard (Epic 4, post-MVP), from roadmap.md
 
 ## Notes / risks
-- `telegram_posts.affiliate_url` is additive in the model, but `create_all` does
-  not ALTER pre-existing tables; existing dev DBs need recreation or a manual
-  migration (consistent with the repo's MVP create_all pattern).
+- `session.query(...).get()` emits the same SQLAlchemy legacy warning already
+  present across the existing repositories (consistent codebase pattern).
+- New table is additive; pre-existing dev DBs need recreation or manual
+  migration (`create_all` does not ALTER existing tables).

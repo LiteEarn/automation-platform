@@ -21,7 +21,7 @@ affiliate commission.
 ## Current state
 
 - **Current Epic:** Epic 3 — Monetization MVP
-- **Current Story:** Story-007 — Commission Tracker (status: 🔵 READY)
+- **Current Story:** Story-007 — Commission Tracker (status: 🟣 REVIEW)
 - **Next Story:** Story-008 — Admin dashboard
 - **Milestone:** M1 — MVP (Epics 0-3)
 
@@ -43,7 +43,7 @@ affiliate commission.
     `/promo` sends it immediately; `/schedule` queues it; statuses tracked; errors logged.
 - **Story-005 — Promo Scheduler** ✅ DONE (PR 8da3131, 2026-08-02)
 - **Story-006 — Affiliate Link Generator** ✅ DONE (PR 29716e7, 2026-08-02)
-- **Story-007 — Commission Tracker** 🔵 READY
+- **Story-007 — Commission Tracker** 🟣 REVIEW
 
 ### Epic 4 — Web Console (post-MVP) ⬜ BACKLOG
 - Story-008 — Admin dashboard. ⬜ BACKLOG
