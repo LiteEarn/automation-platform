@@ -7,9 +7,44 @@ import pytest
 from app.domain.entities.product import Product
 from app.domain.entities.promotion import Promotion
 from app.telegram.models.promotion_post import PostStatus, PromotionPost
+from app.telegram.models.publication_event import PublicationEvent
 from app.telegram.providers.fake import FakeTelegramBot
-from app.telegram.repositories.base import PostRepository
+from app.telegram.repositories.base import PostRepository, PublicationEventRepository
+from app.telegram.services.publication_history import PublicationHistoryService
 from app.telegram.services.publisher import TelegramPublisherService
+
+
+class _InMemoryEventRepo(PublicationEventRepository):
+    """In-memory PublicationEventRepository for history recording tests."""
+
+    def __init__(self) -> None:
+        self.events: list[PublicationEvent] = []
+        self._next_id = 1
+
+    def save(self, event: PublicationEvent) -> PublicationEvent:
+        saved = event.model_copy(update={"id": self._next_id})
+        self._next_id += 1
+        self.events.append(saved)
+        return saved
+
+    def find_by_post(self, post_id: int) -> list[PublicationEvent]:
+        return [e for e in self.events if e.post_id == post_id]
+
+    def find_by_promotion(self, promotion_id: int) -> list[PublicationEvent]:
+        return [e for e in self.events if e.promotion_id == promotion_id]
+
+    def find_all(self, limit: int | None = None) -> list[PublicationEvent]:
+        rows = sorted(self.events, key=lambda e: e.id, reverse=True)
+        return rows[:limit] if limit is not None else rows
+
+    def count(self) -> int:
+        return len(self.events)
+
+    def count_by_status(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for e in self.events:
+            counts[e.status.value] = counts.get(e.status.value, 0) + 1
+        return counts
 
 
 class _InMemoryPostRepo(PostRepository):
@@ -298,3 +333,49 @@ class TestStatusSummary:
         summary = service.status_summary()
 
         assert summary == {"queued": 2}
+
+
+class TestPublicationHistory:
+    def _make_service_with_history(self, bot=None):
+        repo = _InMemoryPostRepo()
+        event_repo = _InMemoryEventRepo()
+        history = PublicationHistoryService(event_repo)
+        service = TelegramPublisherService(
+            bot or FakeTelegramBot(),
+            repo,
+            chat_id="@default",
+            history=history,
+        )
+        return service, repo, event_repo
+
+    def test_send_records_sending_and_sent(self) -> None:
+        service, _, event_repo = self._make_service_with_history()
+
+        service.publish(_make_promotion(), _make_product())
+
+        statuses = [e.status.value for e in event_repo.find_by_post(1)]
+        assert statuses == ["sending", "sent"]
+
+    def test_failure_records_failed_with_detail(self) -> None:
+        bot = FakeTelegramBot(fail_send=True)
+        service, _, event_repo = self._make_service_with_history(bot=bot)
+
+        service.publish(_make_promotion())
+
+        events = event_repo.find_by_post(1)
+        assert [e.status.value for e in events] == ["sending", "failed"]
+        assert events[-1].detail == "fake bot configured to fail"
+
+    def test_queue_records_queued_event(self) -> None:
+        service, _, event_repo = self._make_service_with_history()
+
+        service.publish(_make_promotion(), scheduled_at=_future())
+
+        events = event_repo.find_by_post(1)
+        assert [e.status.value for e in events] == ["queued"]
+
+    def test_without_history_records_nothing(self) -> None:
+        service, repo = _make_service()
+        service.publish(_make_promotion(), _make_product())
+        assert repo.count() == 1
+        # No history service wired: the existing behavior is unchanged.

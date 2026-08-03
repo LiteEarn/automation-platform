@@ -49,6 +49,8 @@ telegram:
     enabled: false        # automated dispatch loop (Story-005)
     interval_seconds: 60.0
     max_iterations: null  # null = run until interrupted
+  history:
+    enabled: true         # record publication history events (Story-008)
 
 logging:
   level: INFO

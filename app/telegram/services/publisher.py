@@ -18,6 +18,7 @@ from app.telegram.models.promotion_post import PostStatus, PromotionPost
 from app.telegram.providers.base import TelegramBot
 from app.telegram.repositories.base import PostRepository
 from app.telegram.services.message_formatter import PromotionMessageFormatter
+from app.telegram.services.publication_history import PublicationHistoryService
 
 
 def _utcnow() -> datetime:
@@ -34,12 +35,14 @@ class TelegramPublisherService:
         chat_id: str = "",
         parse_mode: str = "HTML",
         formatter: PromotionMessageFormatter | None = None,
+        history: PublicationHistoryService | None = None,
     ) -> None:
         self._bot = bot
         self._post_repo = post_repo
         self._chat_id = chat_id
         self._parse_mode = parse_mode
         self._formatter = formatter or PromotionMessageFormatter()
+        self._history = history
 
     @property
     def bot(self) -> TelegramBot:
@@ -104,6 +107,7 @@ class TelegramPublisherService:
         post.scheduled_at = scheduled_at
         post.status = PostStatus.QUEUED
         saved = self._post_repo.save(post)
+        self._record(saved, PostStatus.QUEUED)
         logger.info(
             "Queued Telegram post for promotion {} (id={}) to chat {} at {}",
             promotion.id, saved.id, saved.chat_id, scheduled_at or "when due",
@@ -142,6 +146,7 @@ class TelegramPublisherService:
         post.attempts += 1
         post.error = ""
         post = self._post_repo.save(post) if post.id is None else self._post_repo.update(post)
+        self._record(post, PostStatus.SENDING)
 
         try:
             message_id = self._bot.send_message(
@@ -153,6 +158,7 @@ class TelegramPublisherService:
             post.status = PostStatus.FAILED
             post.error = str(exc)
             post = self._post_repo.update(post)
+            self._record(post, PostStatus.FAILED, detail=post.error)
             logger.error(
                 "Telegram send failed for post {} to chat {}: {}",
                 post.id, post.chat_id, exc,
@@ -163,11 +169,17 @@ class TelegramPublisherService:
         post.sent_at = _utcnow()
         post.telegram_message_id = message_id
         post = self._post_repo.update(post)
+        self._record(post, PostStatus.SENT)
         logger.info(
             "Telegram post {} sent to chat {} (message {})",
             post.id, post.chat_id, message_id,
         )
         return post
+
+    def _record(self, post: PromotionPost, status: PostStatus, detail: str = "") -> None:
+        """Record a publication history event when a recorder is configured."""
+        if self._history is not None and post.id is not None:
+            self._history.record(post, status, detail=detail)
 
     def send_due(self, now: datetime | None = None) -> list[PromotionPost]:
         """Send every queued post that is due at or before *now*.

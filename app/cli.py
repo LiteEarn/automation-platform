@@ -30,6 +30,9 @@ Usage::
     python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"
     python -m app.cli telegram send-due
     python -m app.cli telegram status
+    python -m app.cli telegram history
+    python -m app.cli telegram history --post-id 3
+    python -m app.cli telegram history --promotion-id 5
     python -m app.cli telegram scheduler run
     python -m app.cli telegram scheduler run --iterations 3 --interval 5
     python -m app.cli commission add amazon --product-id 123 --amount 5.50
@@ -943,9 +946,13 @@ def _build_telegram_service():
     configured; otherwise falls back to a fake (dry-run) bot so the CLI never
     crashes on an unconfigured setup.
     """
-    from app.persistence.repositories_telegram import SQLAlchemyPostRepository
+    from app.persistence.repositories_telegram import (
+        SQLAlchemyPostRepository,
+        SQLAlchemyPublicationEventRepository,
+    )
     from app.telegram.providers.fake import FakeTelegramBot
     from app.telegram.providers.requests_bot import HTTPTelegramBot
+    from app.telegram.services.publication_history import PublicationHistoryService
     from app.telegram.services.publisher import TelegramPublisherService
     from app.telegram.services.scheduler import PromoScheduler
 
@@ -967,11 +974,16 @@ def _build_telegram_service():
             "using a fake dry-run bot"
         )
 
+    history = None
+    if cfg.history.enabled:
+        history = PublicationHistoryService(SQLAlchemyPublicationEventRepository())
+
     publisher = TelegramPublisherService(
         bot,
         post_repo,
         chat_id=cfg.chat_id,
         parse_mode=cfg.parse_mode,
+        history=history,
     )
     scheduler = PromoScheduler(publisher)
     return publisher, scheduler
@@ -1130,6 +1142,59 @@ def telegram_status() -> None:
     for status in ("queued", "sending", "sent", "failed"):
         table.add_row(status, str(counts.get(status, 0)))
 
+    console.print(table)
+
+
+@telegram_app.command("history")
+def telegram_history(
+    post_id: int = typer.Option(0, "--post-id", help="Show the history for a specific post"),
+    promotion_id: int = typer.Option(0, "--promotion-id", help="Show the history for a promotion"),
+    limit: int = typer.Option(20, "--limit", help="Max recent events to show (default 20)"),
+) -> None:
+    """Show the publication history event log.
+
+    Examples:
+        automation telegram history
+        automation telegram history --post-id 3
+        automation telegram history --promotion-id 5
+    """
+    from app.persistence.repositories_telegram import SQLAlchemyPublicationEventRepository
+    from app.telegram.services.publication_history import PublicationHistoryService
+
+    init_db()
+    service = PublicationHistoryService(SQLAlchemyPublicationEventRepository())
+
+    if post_id:
+        events = service.history_for_post(post_id)
+        title = f"Publication History — post {post_id}"
+    elif promotion_id:
+        events = service.history_for_promotion(promotion_id)
+        title = f"Publication History — promotion {promotion_id}"
+    else:
+        events = service.recent(limit=limit)
+        title = f"Publication History (recent {len(events)})"
+
+    if not events:
+        console.print("[yellow]No publication history recorded.[/]")
+        return
+
+    table = Table(title=title, show_header=True)
+    table.add_column("ID", style="dim", justify="right")
+    table.add_column("Post", justify="right")
+    table.add_column("Promo", justify="right")
+    table.add_column("Status", style="cyan")
+    table.add_column("Detail", style="dim")
+    table.add_column("When", style="dim")
+
+    for event in events:
+        table.add_row(
+            str(event.id),
+            str(event.post_id),
+            str(event.promotion_id),
+            event.status.value,
+            event.detail,
+            event.created_at.strftime("%Y-%m-%d %H:%M UTC"),
+        )
     console.print(table)
 
 

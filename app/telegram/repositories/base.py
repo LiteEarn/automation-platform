@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Optional
 
 from app.telegram.models.promotion_post import PromotionPost
+from app.telegram.models.publication_event import PublicationEvent
 
 
 class PostRepository(ABC):
@@ -52,3 +53,31 @@ class PostRepository(ABC):
     @abstractmethod
     def count_by_status(self) -> dict[str, int]:
         """Return a mapping of status name to post count."""
+
+
+class PublicationEventRepository(ABC):
+    """Interface for publication history event persistence."""
+
+    @abstractmethod
+    def save(self, event: PublicationEvent) -> PublicationEvent:
+        """Persist a new event and return it with a generated id."""
+
+    @abstractmethod
+    def find_by_post(self, post_id: int) -> list[PublicationEvent]:
+        """Return the chronological history for a post."""
+
+    @abstractmethod
+    def find_by_promotion(self, promotion_id: int) -> list[PublicationEvent]:
+        """Return the chronological history for a promotion."""
+
+    @abstractmethod
+    def find_all(self, limit: int | None = None) -> list[PublicationEvent]:
+        """Return the most recent events first, optionally limited."""
+
+    @abstractmethod
+    def count(self) -> int:
+        """Return the total number of recorded events."""
+
+    @abstractmethod
+    def count_by_status(self) -> dict[str, int]:
+        """Return a mapping of status name to event count."""

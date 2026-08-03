@@ -231,3 +231,50 @@ class TestTelegramCli:
         post = SQLAlchemyPostRepository().find_by_id(1)
         assert post is not None
         assert '<a href="https://www.amazon.com.br/dp/B0TEST?tag=cli-test-20">Comprar</a>' in post.text
+
+
+class TestTelegramHistoryCli:
+    def test_history_empty(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+
+        result = runner.invoke(cli_app, ["telegram", "history"])
+
+        assert result.exit_code == 0, result.output
+        assert "No publication history recorded" in result.output
+
+    def test_history_shows_events_after_publish(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+        _, promo = _seed_product_and_promotion()
+
+        runner.invoke(cli_app, ["telegram", "promo", str(promo.id)])
+        result = runner.invoke(cli_app, ["telegram", "history"])
+
+        assert result.exit_code == 0, result.output
+        assert "Publication History" in result.output
+        assert "sent" in result.output
+
+    def test_history_by_post(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+        _, promo = _seed_product_and_promotion()
+
+        runner.invoke(cli_app, ["telegram", "promo", str(promo.id)])
+        result = runner.invoke(cli_app, ["telegram", "history", "--post-id", "1"])
+
+        assert result.exit_code == 0, result.output
+        assert "post 1" in result.output
+        assert "sent" in result.output
+
+    def test_history_by_promotion(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+        _, promo = _seed_product_and_promotion()
+
+        runner.invoke(cli_app, ["telegram", "promo", str(promo.id)])
+        result = runner.invoke(cli_app, ["telegram", "history", "--promotion-id", str(promo.id)])
+
+        assert result.exit_code == 0, result.output
+        assert f"promotion {promo.id}" in result.output
+        assert "sent" in result.output

@@ -169,6 +169,26 @@ class AffiliateCommissionModel(Base):
         )
 
 
+class PublicationEventModel(Base):
+    """SQLAlchemy model for the ``publication_events`` table."""
+
+    __tablename__ = "publication_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    post_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("telegram_posts.id"), nullable=False, index=True
+    )
+    promotion_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("promotions.id"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    def __repr__(self) -> str:
+        return f"<PublicationEventModel id={self.id} post_id={self.post_id} status={self.status}>"
+
+
 class QualityReportModel(Base):
     """SQLAlchemy model for the ``quality_reports`` table."""
 

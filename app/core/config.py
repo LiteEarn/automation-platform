@@ -72,6 +72,12 @@ class QualityConfig(BaseModel):
     )
 
 
+class TelegramHistoryConfig(BaseModel):
+    """Publication History audit configuration."""
+
+    enabled: bool = Field(default=True, description="Record publication history events")
+
+
 class TelegramSchedulerConfig(BaseModel):
     """Promo Scheduler automated dispatch configuration."""
 
@@ -98,6 +104,10 @@ class TelegramConfig(BaseModel):
     scheduler: TelegramSchedulerConfig = Field(
         default_factory=TelegramSchedulerConfig,
         description="Automated Promo Scheduler loop settings",
+    )
+    history: TelegramHistoryConfig = Field(
+        default_factory=TelegramHistoryConfig,
+        description="Publication History audit settings",
     )
 
 

@@ -51,10 +51,10 @@ automation-platform/
 │   │   ├── canonical_url_resolver.py   # Canonical URL resolution (STORY-003)
 │   │   └── url_resolution_strategies.py # Marketplace-specific strategies
 │   ├── telegram/            # Telegram Publisher (Module 04 / STORY-004) + Promo Scheduler (STORY-005)
-│   │   ├── models/          # PromotionPost entity + PostStatus
+│   │   ├── models/          # PromotionPost entity + PostStatus + PublicationEvent (STORY-008)
 │   │   ├── providers/       # TelegramBot contract, HTTP + fake bots
-│   │   ├── repositories/    # Abstract PostRepository interface
-│   │   └── services/        # formatter, publisher, scheduler, dispatcher
+│   │   ├── repositories/    # Abstract PostRepository + PublicationEventRepository interfaces
+│   │   └── services/        # formatter, publisher, scheduler, dispatcher, publication_history
 │   ├── affiliate/           # Affiliate engine (providers, services, repositories)
 │   │   ├── models/          # AffiliateLink + AffiliateProgram + AffiliateCommission
 │   │   ├── providers/       # AffiliateProvider contract + amazon/shopee/etc.
@@ -72,7 +72,7 @@ automation-platform/
 │   │   ├── models.py        # ORM models (incl. telegram_posts, affiliate_commissions)
 │   │   ├── repositories.py  # Repository implementations
 │   │   ├── repositories_quality.py  # QualityReport SQLAlchemy repository
-│   │   └── repositories_telegram.py # Telegram post SQLAlchemy repository
+│   │   └── repositories_telegram.py # Telegram post + publication event repositories
 │   ├── core/                # Shared utilities
 │   │   ├── config.py        # YAML configuration
 │   │   ├── logger.py        # Loguru setup
@@ -187,6 +187,9 @@ python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"  # queue it
 python -m app.cli telegram schedule 123           # queue as due-now
 python -m app.cli telegram send-due               # dispatch due queued posts
 python -m app.cli telegram status                 # tracked statuses
+python -m app.cli telegram history                # publication history event log
+python -m app.cli telegram history --post-id 3    # history for one post
+python -m app.cli telegram history --promotion-id 5  # history for one promotion
 python -m app.cli telegram scheduler run          # automated dispatch loop
 python -m app.cli telegram scheduler run --iterations 3 --interval 5
 ```
@@ -211,6 +214,11 @@ python -m app.cli telegram scheduler run --iterations 3 --interval 5
   loop — it calls `send-due` every `interval_seconds` and continues across
   failing ticks, stopping on `Ctrl+C` (or after `--iterations` ticks). The
   loop is driven by the `telegram.scheduler` config block.
+- **Publication History (STORY-008)**: every post lifecycle transition
+  (`queued`, `sending`, `sent`, `failed`) is appended to the immutable
+  `publication_events` log. `telegram history` shows the recent log or the
+  history of a specific post/promotion, giving an audit trail of every
+  publication. Recording is toggled by `telegram.history.enabled`.
 
 ### Telegram configuration (`config.yaml`)
 
@@ -226,6 +234,8 @@ telegram:
     enabled: false        # automated dispatch loop (Story-005)
     interval_seconds: 60.0
     max_iterations: null  # null = run until interrupted
+  history:
+    enabled: true         # record publication history events (Story-008)
 ```
 
 ## Module 05 — Commission Tracker
@@ -299,6 +309,8 @@ telegram:
     enabled: false            # automated dispatch loop (Story-005)
     interval_seconds: 60.0
     max_iterations: null      # null = run until interrupted
+  history:
+    enabled: true             # record publication history events (Story-008)
 
 commission:
   default_currency: "BRL"     # currency for recorded commissions (Story-007)
