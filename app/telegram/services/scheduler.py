@@ -34,6 +34,7 @@ class PromoScheduler:
         product: Product | None = None,
         chat_id: str = "",
         scheduled_at: datetime | None = None,
+        affiliate_url: str = "",
     ) -> PromotionPost:
         """Queue a promotion post to be sent at *scheduled_at*.
 
@@ -43,6 +44,7 @@ class PromoScheduler:
             chat_id: Target chat; falls back to the configured default.
             scheduled_at: When the post becomes due. ``None`` queues it as
                 immediately due (dispatched on the next ``dispatch_due``).
+            affiliate_url: Optional monetized affiliate URL to embed in the post.
 
         Returns:
             The persisted queued post.
@@ -52,6 +54,7 @@ class PromoScheduler:
             product=product,
             chat_id=chat_id,
             scheduled_at=scheduled_at,
+            affiliate_url=affiliate_url,
         )
         logger.debug(
             "Scheduled post id={} for promotion {} at {}",

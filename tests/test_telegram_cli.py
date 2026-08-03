@@ -204,3 +204,30 @@ class TestTelegramCli:
 
         assert result.exit_code == 1
         assert "interval_seconds must be >= 0" in result.output
+
+    def test_promo_includes_existing_affiliate_link(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+        product, promo = _seed_product_and_promotion()
+
+        from app.affiliate.models.affiliate_link import AffiliateLink
+        from app.persistence.repositories_affiliate import SQLAlchemyAffiliateLinkRepository
+
+        SQLAlchemyAffiliateLinkRepository().save(
+            AffiliateLink(
+                product_id=product.id,
+                provider="amazon",
+                original_url=product.product_url,
+                affiliate_url="https://www.amazon.com.br/dp/B0TEST?tag=cli-test-20",
+            )
+        )
+
+        result = runner.invoke(cli_app, ["telegram", "promo", str(promo.id)])
+
+        assert result.exit_code == 0, result.output
+
+        from app.persistence.repositories_telegram import SQLAlchemyPostRepository
+
+        post = SQLAlchemyPostRepository().find_by_id(1)
+        assert post is not None
+        assert '<a href="https://www.amazon.com.br/dp/B0TEST?tag=cli-test-20">Comprar</a>' in post.text

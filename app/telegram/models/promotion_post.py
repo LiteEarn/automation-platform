@@ -46,6 +46,9 @@ class PromotionPost(BaseModel):
     )
     error: str = Field(default="", description="Last send error message")
     attempts: int = Field(default=0, description="Number of send attempts")
+    affiliate_url: str = Field(
+        default="", description="Monetized affiliate URL embedded in the post, when available"
+    )
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

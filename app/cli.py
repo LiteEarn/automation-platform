@@ -986,6 +986,20 @@ def _load_promotion_with_product(promotion_id: int):
     return promotion, product
 
 
+def _resolve_affiliate_url(product) -> str:
+    """Resolve the monetized affiliate URL for a product, or ``""`` when none."""
+    if product is None:
+        return ""
+    from app.affiliate.services.link_generator import AffiliateLinkGenerator
+
+    service = _build_affiliate_service()
+    generator = AffiliateLinkGenerator(
+        service,
+        campaign=get_settings().affiliate.default_campaign,
+    )
+    return generator.resolve_affiliate_url(product)
+
+
 def _parse_scheduled_at(value: str) -> datetime:
     """Parse an ``--at`` value (``YYYY-MM-DD[ HH:MM[:SS]]``) into an aware UTC datetime."""
     from datetime import datetime, timezone
@@ -1020,7 +1034,12 @@ def telegram_promo(
         raise typer.Exit(code=1)
 
     console.print(f"\n[bold cyan]Publishing promotion {promotion_id} to Telegram...[/]\n")
-    post = publisher.publish(promotion, product=product, chat_id=chat_id)
+    post = publisher.publish(
+        promotion,
+        product=product,
+        chat_id=chat_id,
+        affiliate_url=_resolve_affiliate_url(product),
+    )
     _display_post_result(post)
 
 
@@ -1054,6 +1073,7 @@ def telegram_schedule(
         product=product,
         chat_id=chat_id,
         scheduled_at=scheduled_at,
+        affiliate_url=_resolve_affiliate_url(product),
     )
     _display_post_result(post)
 

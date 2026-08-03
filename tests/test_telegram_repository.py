@@ -76,6 +76,22 @@ class TestSQLAlchemyPostRepository:
         assert loaded.promotion_id == seeded_promotion_id
         assert loaded.status == PostStatus.QUEUED
 
+    def test_save_round_trips_affiliate_url(self, seeded_promotion_id) -> None:
+        repo = SQLAlchemyPostRepository()
+        post = repo.save(
+            PromotionPost(
+                promotion_id=seeded_promotion_id,
+                chat_id="@c",
+                text="hello",
+                affiliate_url="https://aff.example/buy",
+            )
+        )
+
+        loaded = repo.find_by_id(post.id)
+
+        assert loaded is not None
+        assert loaded.affiliate_url == "https://aff.example/buy"
+
     def test_update_tracks_status(self, seeded_promotion_id) -> None:
         repo = SQLAlchemyPostRepository()
         post = repo.save(

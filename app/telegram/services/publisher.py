@@ -52,6 +52,7 @@ class TelegramPublisherService:
         product: Product | None = None,
         chat_id: str = "",
         scheduled_at: datetime | None = None,
+        affiliate_url: str = "",
     ) -> PromotionPost:
         """Create a post for a promotion and send or queue it.
 
@@ -61,13 +62,22 @@ class TelegramPublisherService:
             chat_id: Target chat; falls back to the configured default.
             scheduled_at: When the post becomes due. A future value queues the
                 post; ``None`` or a past value sends it immediately.
+            affiliate_url: Optional monetized affiliate URL to embed in the post.
 
         Returns:
             The persisted post with its final status.
         """
         if scheduled_at is not None and scheduled_at > _utcnow():
-            return self.queue_post(promotion, product=product, chat_id=chat_id, scheduled_at=scheduled_at)
-        return self.send_post(self._build_post(promotion, product, chat_id))
+            return self.queue_post(
+                promotion,
+                product=product,
+                chat_id=chat_id,
+                scheduled_at=scheduled_at,
+                affiliate_url=affiliate_url,
+            )
+        return self.send_post(
+            self._build_post(promotion, product, chat_id, affiliate_url)
+        )
 
     def queue_post(
         self,
@@ -75,6 +85,7 @@ class TelegramPublisherService:
         product: Product | None = None,
         chat_id: str = "",
         scheduled_at: datetime | None = None,
+        affiliate_url: str = "",
     ) -> PromotionPost:
         """Create and persist a queued post without sending it.
 
@@ -84,11 +95,12 @@ class TelegramPublisherService:
             chat_id: Target chat; falls back to the configured default.
             scheduled_at: When the post becomes due; ``None`` means immediately
                 due (dispatched on the next ``send_due``).
+            affiliate_url: Optional monetized affiliate URL to embed in the post.
 
         Returns:
             The persisted post in the ``queued`` state.
         """
-        post = self._build_post(promotion, product, chat_id)
+        post = self._build_post(promotion, product, chat_id, affiliate_url)
         post.scheduled_at = scheduled_at
         post.status = PostStatus.QUEUED
         saved = self._post_repo.save(post)
@@ -103,13 +115,19 @@ class TelegramPublisherService:
         promotion: Promotion,
         product: Product | None,
         chat_id: str,
+        affiliate_url: str = "",
     ) -> PromotionPost:
         """Create an unsaved post entity for a promotion."""
         if promotion.id is None:
             raise ValueError("Cannot publish a promotion without a persisted id")
-        text = self._formatter.format(promotion, product)
+        text = self._formatter.format(promotion, product, affiliate_url=affiliate_url)
         target_chat = chat_id or self._chat_id
-        return PromotionPost(promotion_id=promotion.id, chat_id=target_chat, text=text)
+        return PromotionPost(
+            promotion_id=promotion.id,
+            chat_id=target_chat,
+            text=text,
+            affiliate_url=affiliate_url,
+        )
 
     def send_post(self, post: PromotionPost) -> PromotionPost:
         """Send a post immediately, updating its tracked status.

@@ -55,6 +55,11 @@ automation-platform/
 │   │   ├── providers/       # TelegramBot contract, HTTP + fake bots
 │   │   ├── repositories/    # Abstract PostRepository interface
 │   │   └── services/        # formatter, publisher, scheduler, dispatcher
+│   ├── affiliate/           # Affiliate engine (providers, services, repositories)
+│   │   ├── models/          # AffiliateLink + AffiliateProgram entities
+│   │   ├── providers/       # AffiliateProvider contract + amazon/shopee/etc.
+│   │   ├── repositories/    # Abstract repository interfaces
+│   │   └── services/        # AffiliateService, link_generator, factory, stats
 │   ├── quality/             # Quality Engine (Module 03)
 │   │   ├── domain/          # QualityReport, QualityStatus, ValidationResult
 │   │   ├── validators/      # 9 independent Strategy-pattern checks
@@ -197,6 +202,11 @@ python -m app.cli telegram scheduler run --iterations 3 --interval 5
   attempt count, sent time and the last error, so `/status` reflects reality.
 - **Error handling**: send failures are caught, logged via Loguru and the
   post is marked `failed` with the error message; they never crash the CLI.
+- **Affiliate links (STORY-006)**: `telegram promo`/`schedule` embed the
+  monetized affiliate URL for the product when one exists (or can be
+  generated) via `AffiliateLinkGenerator`, rendering it as a `Comprar` buy
+  link in the post. The used affiliate URL is stored on each post. If no
+  affiliate link is available the post still sends, linking the deal URL.
 - **Promo Scheduler**: `telegram scheduler run` starts the automated dispatch
   loop — it calls `send-due` every `interval_seconds` and continues across
   failing ticks, stopping on `Ctrl+C` (or after `--iterations` ticks). The

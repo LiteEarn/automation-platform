@@ -81,3 +81,31 @@ class TestPromotionMessageFormatter:
         )
         text = formatter.format(promo, None)
         assert "$ 9.99" in text
+
+    def test_affiliate_url_renders_buy_anchor(self) -> None:
+        formatter = PromotionMessageFormatter()
+        text = formatter.format(
+            _make_promotion(),
+            _make_product(),
+            affiliate_url="https://amazon.com.br/dp/B0TEST?tag=auto-20&x=1",
+        )
+
+        assert '<a href="https://amazon.com.br/dp/B0TEST?tag=auto-20&amp;x=1">Comprar</a>' in text
+        assert "https://promobit.com/ofertas/7" in text
+
+    def test_affiliate_url_is_html_escaped(self) -> None:
+        formatter = PromotionMessageFormatter()
+        text = formatter.format(
+            _make_promotion(),
+            None,
+            affiliate_url='https://example.com/?a=1&b="x"',
+        )
+
+        assert 'href="https://example.com/?a=1&amp;b=&quot;x&quot;"' in text
+
+    def test_without_affiliate_url_keeps_previous_format(self) -> None:
+        formatter = PromotionMessageFormatter()
+        text = formatter.format(_make_promotion(), _make_product())
+
+        assert "<a href=" not in text
+        assert "Comprar" not in text

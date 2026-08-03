@@ -26,12 +26,15 @@ class PromotionMessageFormatter:
         self,
         promotion: Promotion,
         product: Product | None = None,
+        affiliate_url: str = "",
     ) -> str:
         """Build the message text for a promotion.
 
         Args:
             promotion: The promotion to render.
             product: Optional product to enrich the title and add a link.
+            affiliate_url: Optional monetized affiliate URL; when provided it
+                is rendered as the clickable buy link instead of the deal URL.
 
         Returns:
             The message body as a single string.
@@ -63,5 +66,8 @@ class PromotionMessageFormatter:
         url = promotion.promotion_url
         if url:
             lines.append(url)
+
+        if affiliate_url:
+            lines.append(f'<a href="{escape(affiliate_url)}">Comprar</a>')
 
         return "\n".join(lines)

@@ -171,6 +171,44 @@ class TestPublish:
         assert post.attempts == 1
         assert repo.count() == 1
 
+    def test_publish_embeds_affiliate_url(self) -> None:
+        bot = FakeTelegramBot()
+        service, repo = _make_service(bot=bot)
+
+        post = service.publish(
+            _make_promotion(),
+            _make_product(),
+            affiliate_url="https://amazon.com.br/dp/B0TEST?tag=auto-20",
+        )
+
+        assert post.affiliate_url == "https://amazon.com.br/dp/B0TEST?tag=auto-20"
+        assert '<a href="https://amazon.com.br/dp/B0TEST?tag=auto-20">Comprar</a>' in post.text
+        assert len(bot.sent_messages) == 1
+        assert "Comprar" in bot.sent_messages[0]["text"]
+
+    def test_publish_without_affiliate_url_is_unchanged(self) -> None:
+        bot = FakeTelegramBot()
+        service, _ = _make_service(bot=bot)
+
+        post = service.publish(_make_promotion(), _make_product())
+
+        assert post.affiliate_url == ""
+        assert "Comprar" not in post.text
+
+    def test_queue_post_embeds_affiliate_url(self) -> None:
+        service, repo = _make_service()
+
+        post = service.queue_post(
+            _make_promotion(),
+            _make_product(),
+            affiliate_url="https://aff.example/buy",
+            scheduled_at=_future(),
+        )
+
+        assert post.status == PostStatus.QUEUED
+        assert post.affiliate_url == "https://aff.example/buy"
+        assert '<a href="https://aff.example/buy">Comprar</a>' in post.text
+
 
 class TestSendPost:
     def test_sends_existing_queued_post(self) -> None:

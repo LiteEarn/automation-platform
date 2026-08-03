@@ -117,3 +117,19 @@ class TestPromoScheduler:
             TelegramPublisherService(FakeTelegramBot(), repo, chat_id="@c")
         )
         assert scheduler.dispatch_due() == []
+
+    def test_queue_passes_affiliate_url_through(self) -> None:
+        repo = _InMemoryPostRepo()
+        scheduler = PromoScheduler(
+            TelegramPublisherService(FakeTelegramBot(), repo, chat_id="@c")
+        )
+
+        post = scheduler.queue(
+            _make_promotion(),
+            scheduled_at=_future(),
+            affiliate_url="https://aff.example/buy",
+        )
+
+        assert post.status == PostStatus.QUEUED
+        assert post.affiliate_url == "https://aff.example/buy"
+        assert '<a href="https://aff.example/buy">Comprar</a>' in post.text

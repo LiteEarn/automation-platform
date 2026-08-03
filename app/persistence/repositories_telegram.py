@@ -28,6 +28,7 @@ def _post_to_entity(m: TelegramPostModel) -> PromotionPost:
         telegram_message_id=m.telegram_message_id,
         error=m.error,
         attempts=m.attempts,
+        affiliate_url=m.affiliate_url,
         created_at=m.created_at,
         updated_at=m.updated_at,
     )
@@ -44,6 +45,7 @@ def _fill_model(m: TelegramPostModel, post: PromotionPost) -> TelegramPostModel:
     m.telegram_message_id = post.telegram_message_id
     m.error = post.error
     m.attempts = post.attempts
+    m.affiliate_url = post.affiliate_url
     m.updated_at = post.updated_at
     return m
 
