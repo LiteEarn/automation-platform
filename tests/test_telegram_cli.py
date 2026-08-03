@@ -148,3 +148,59 @@ class TestTelegramCli:
 
         assert result.exit_code == 0
         assert "Telegram Posts (0)" in result.output
+
+    def test_scheduler_run_dispatches_due_posts(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+        _, promo = _seed_product_and_promotion()
+
+        runner.invoke(cli_app, ["telegram", "schedule", str(promo.id)])
+        result = runner.invoke(cli_app, ["telegram", "scheduler", "run", "--iterations", "1"])
+
+        assert result.exit_code == 0, result.output
+        assert "Scheduler finished 1 dispatch tick(s)" in result.output
+
+        status = runner.invoke(cli_app, ["telegram", "status"])
+        assert "sent" in status.output
+
+    def test_scheduler_run_interval_override(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+
+        result = runner.invoke(
+            cli_app, ["telegram", "scheduler", "run", "--iterations", "1", "--interval", "5"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "every 5s" in result.output
+        assert "Scheduler finished 1 dispatch tick(s)" in result.output
+
+    def test_scheduler_run_warns_when_disabled(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+
+        result = runner.invoke(cli_app, ["telegram", "scheduler", "run", "--iterations", "1"])
+
+        assert result.exit_code == 0, result.output
+        assert "enabled is false" in result.output
+
+    def test_scheduler_run_honors_config_max_iterations(self, monkeypatch, tmp_path) -> None:
+        cfg = _use_tmp_db(monkeypatch, tmp_path)
+        cfg.telegram.scheduler.max_iterations = 2
+        cfg.telegram.scheduler.interval_seconds = 0
+        init_db()
+
+        result = runner.invoke(cli_app, ["telegram", "scheduler", "run"])
+
+        assert result.exit_code == 0, result.output
+        assert "Dispatching due posts 2 time(s)" in result.output
+        assert "Scheduler finished 2 dispatch tick(s)" in result.output
+
+    def test_scheduler_run_rejects_negative_interval(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+
+        result = runner.invoke(cli_app, ["telegram", "scheduler", "run", "--interval", "-1"])
+
+        assert result.exit_code == 1
+        assert "interval_seconds must be >= 0" in result.output

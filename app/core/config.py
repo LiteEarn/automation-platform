@@ -72,6 +72,14 @@ class QualityConfig(BaseModel):
     )
 
 
+class TelegramSchedulerConfig(BaseModel):
+    """Promo Scheduler automated dispatch configuration."""
+
+    enabled: bool = Field(default=False, description="Enable the automated dispatch loop")
+    interval_seconds: float = Field(default=60.0, description="Seconds between dispatch ticks")
+    max_iterations: int | None = Field(default=None, description="Max dispatch ticks; None runs forever")
+
+
 class TelegramConfig(BaseModel):
     """Telegram Publisher configuration."""
 
@@ -81,6 +89,10 @@ class TelegramConfig(BaseModel):
     parse_mode: str = Field(default="HTML", description="Telegram parse mode (HTML/Markdown)")
     request_timeout: float = Field(default=15.0, description="HTTP request timeout in seconds")
     max_retries: int = Field(default=3, description="Send retry count for the HTTP bot")
+    scheduler: TelegramSchedulerConfig = Field(
+        default_factory=TelegramSchedulerConfig,
+        description="Automated Promo Scheduler loop settings",
+    )
 
 
 class LoggingConfig(BaseModel):

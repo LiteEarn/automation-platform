@@ -50,11 +50,11 @@ automation-platform/
 │   │   ├── collector_service.py
 │   │   ├── canonical_url_resolver.py   # Canonical URL resolution (STORY-003)
 │   │   └── url_resolution_strategies.py # Marketplace-specific strategies
-│   ├── telegram/            # Telegram Publisher (Module 04 / STORY-004)
+│   ├── telegram/            # Telegram Publisher (Module 04 / STORY-004) + Promo Scheduler (STORY-005)
 │   │   ├── models/          # PromotionPost entity + PostStatus
 │   │   ├── providers/       # TelegramBot contract, HTTP + fake bots
 │   │   ├── repositories/    # Abstract PostRepository interface
-│   │   └── services/        # formatter, publisher, scheduler
+│   │   └── services/        # formatter, publisher, scheduler, dispatcher
 │   ├── quality/             # Quality Engine (Module 03)
 │   │   ├── domain/          # QualityReport, QualityStatus, ValidationResult
 │   │   ├── validators/      # 9 independent Strategy-pattern checks
@@ -172,7 +172,8 @@ else `invalid`. A report **passes** when `overall_score ≥ minimum_score`
 
 Publishes promotion posts to a Telegram bot/channel and tracks each post's
 status (`queued`, `sending`, `sent`, `failed`). Command `/promo` sends a
-promotion immediately; `/schedule` queues it for a future time.
+promotion immediately; `/schedule` queues it for a future time; `scheduler run`
+automates the background dispatch of due posts.
 
 ```bash
 python -m app.cli telegram promo 123              # send promotion 123 now
@@ -181,6 +182,8 @@ python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"  # queue it
 python -m app.cli telegram schedule 123           # queue as due-now
 python -m app.cli telegram send-due               # dispatch due queued posts
 python -m app.cli telegram status                 # tracked statuses
+python -m app.cli telegram scheduler run          # automated dispatch loop
+python -m app.cli telegram scheduler run --iterations 3 --interval 5
 ```
 
 - **Contract**: external integration goes through `TelegramBot`
@@ -194,6 +197,10 @@ python -m app.cli telegram status                 # tracked statuses
   attempt count, sent time and the last error, so `/status` reflects reality.
 - **Error handling**: send failures are caught, logged via Loguru and the
   post is marked `failed` with the error message; they never crash the CLI.
+- **Promo Scheduler**: `telegram scheduler run` starts the automated dispatch
+  loop — it calls `send-due` every `interval_seconds` and continues across
+  failing ticks, stopping on `Ctrl+C` (or after `--iterations` ticks). The
+  loop is driven by the `telegram.scheduler` config block.
 
 ### Telegram configuration (`config.yaml`)
 
@@ -205,10 +212,11 @@ telegram:
   parse_mode: HTML
   request_timeout: 15.0
   max_retries: 3
+  scheduler:
+    enabled: false        # automated dispatch loop (Story-005)
+    interval_seconds: 60.0
+    max_iterations: null  # null = run until interrupted
 ```
-
-The automated background trigger that dispatches `send-due` automatically is
-the next Story (Promo Scheduler).
 
 ## Installation
 
@@ -254,6 +262,10 @@ telegram:
   parse_mode: HTML
   request_timeout: 15.0
   max_retries: 3
+  scheduler:
+    enabled: false            # automated dispatch loop (Story-005)
+    interval_seconds: 60.0
+    max_iterations: null      # null = run until interrupted
 
 logging:
   level: INFO
@@ -293,6 +305,10 @@ python -m app.cli telegram promo 123
 python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"
 python -m app.cli telegram send-due
 python -m app.cli telegram status
+
+# Promo Scheduler
+python -m app.cli telegram scheduler run
+python -m app.cli telegram scheduler run --iterations 3 --interval 5
 ```
 
 ## How to Create a New Collector

@@ -30,6 +30,8 @@ Usage::
     python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"
     python -m app.cli telegram send-due
     python -m app.cli telegram status
+    python -m app.cli telegram scheduler run
+    python -m app.cli telegram scheduler run --iterations 3 --interval 5
 """
 
 from __future__ import annotations
@@ -921,6 +923,9 @@ def _display_single_report(report) -> None:
 telegram_app = typer.Typer(help="Telegram Publisher: send and schedule promotion posts")
 app.add_typer(telegram_app, name="telegram")
 
+scheduler_app = typer.Typer(help="Promo Scheduler: automated dispatch of due posts")
+telegram_app.add_typer(scheduler_app, name="scheduler")
+
 
 def _build_telegram_service():
     """Create the Telegram publisher/scheduler wired to the database.
@@ -1087,6 +1092,60 @@ def telegram_status() -> None:
         table.add_row(status, str(counts.get(status, 0)))
 
     console.print(table)
+
+
+@scheduler_app.command("run")
+def telegram_scheduler_run(
+    iterations: int | None = typer.Option(
+        None, "--iterations", help="Run N dispatch ticks then exit (default: until interrupted)"
+    ),
+    interval: float | None = typer.Option(
+        None, "--interval", help="Seconds between dispatch ticks (default: from config)"
+    ),
+) -> None:
+    """Run the automated dispatch loop for due Telegram posts.
+
+    Example:
+        automation telegram scheduler run
+        automation telegram scheduler run --iterations 3 --interval 5
+    """
+    from app.telegram.services.dispatcher import PromoDispatcher
+
+    _, scheduler = _build_telegram_service()
+    scfg = get_settings().telegram.scheduler
+    interval_seconds = interval if interval is not None else scfg.interval_seconds
+    max_iterations = iterations if iterations is not None else scfg.max_iterations
+
+    if not scfg.enabled:
+        console.print(
+            "[yellow]Note: telegram.scheduler.enabled is false — set it true "
+            "in config.yaml to enable automated scheduling.[/]\n"
+        )
+
+    if max_iterations is not None:
+        console.print(
+            f"\n[bold cyan]Dispatching due posts {max_iterations} time(s) "
+            f"every {interval_seconds:g}s...[/]\n"
+        )
+    else:
+        console.print(
+            f"\n[bold cyan]Promo Scheduler running — dispatching due posts "
+            f"every {interval_seconds:g}s. Press Ctrl+C to stop.[/]\n"
+        )
+
+    try:
+        dispatcher = PromoDispatcher(scheduler, interval_seconds=interval_seconds)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1) from exc
+
+    try:
+        ticks = dispatcher.run(max_iterations=max_iterations)
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Promo Scheduler stopped by user.[/]")
+        raise typer.Exit(code=0)
+
+    console.print(f"\n[bold green]Promo Scheduler finished {ticks} dispatch tick(s).[/]")
 
 
 def _display_post_result(post) -> None:

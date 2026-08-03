@@ -45,6 +45,10 @@ telegram:
   parse_mode: HTML
   request_timeout: 15.0
   max_retries: 3
+  scheduler:
+    enabled: false        # automated dispatch loop (Story-005)
+    interval_seconds: 60.0
+    max_iterations: null  # null = run until interrupted
 
 logging:
   level: INFO

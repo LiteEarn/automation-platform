@@ -1,8 +1,9 @@
 """PromoScheduler — queue and dispatch scheduled Telegram posts.
 
-Manual scheduling facet of Story-004: ``queue`` enqueues a promotion post
-for a future time and ``dispatch_due`` sends whatever is due. The automated,
-background trigger of this queue is owned by Story-005 (Promo Scheduler).
+``queue`` enqueues a promotion post for a future time and ``dispatch_due``
+sends whatever is due. The automated, background trigger of this queue is
+provided by :class:`app.telegram.services.dispatcher.PromoDispatcher`
+(Story-005).
 """
 
 from __future__ import annotations
