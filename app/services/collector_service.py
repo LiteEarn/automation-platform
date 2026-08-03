@@ -20,7 +20,9 @@ from app.collectors.gatry import GatryCollector
 from app.collectors.pelando import PelandoCollector
 from app.collectors.promobit import PromobitCollector
 from app.core.config import AppConfig
+from app.core.hashing import product_hash
 from app.domain.repositories.base import ProductRepository, PromotionRepository
+from app.services.canonical_url_resolver import CanonicalUrlResolver
 from app.services.deduplication_service import DeduplicationService
 from app.services.normalization_service import NormalizationService
 
@@ -35,6 +37,7 @@ class CollectorStats:
     promotions_saved: int = 0
     duplicates: int = 0
     errors: int = 0
+    pending_resolutions: int = 0
 
 
 @dataclass
@@ -55,15 +58,18 @@ class ExecutionStats:
 
 
 class CollectorService:
-    """Orchestrates the full collection -> normalisation -> persistence pipeline."""
+    """Orchestrates the full collection -> resolution -> normalisation ->
+    deduplication -> persistence pipeline."""
 
     def __init__(
         self,
         config: AppConfig,
         product_repo: ProductRepository,
         promotion_repo: PromotionRepository,
+        resolver: CanonicalUrlResolver | None = None,
     ) -> None:
         self._config = config
+        self._resolver = resolver or CanonicalUrlResolver()
         self._norm = NormalizationService()
         self._dedup = DeduplicationService(product_repo, promotion_repo)
         self._product_repo = product_repo
@@ -139,7 +145,30 @@ class CollectorService:
         promotion,
         stats: CollectorStats,
     ) -> None:
-        """Deduplicate and persist a product-promotion pair."""
+        """Resolve the canonical URL, deduplicate and persist a pair."""
+        original_url = product.product_url
+        product.original_url = original_url
+
+        result = self._resolver.resolve(original_url)
+        if result.ok:
+            product.product_url = result.resolved_url
+            product.store_url = result.resolved_url
+            product.resolution_status = "resolved"
+            product.hash = product_hash(product.store, product.product_url)
+        else:
+            # Resolution failed: keep the aggregator URL only for
+            # traceability and mark the product as pending so the affiliate
+            # engine never generates an invalid link from it.
+            product.product_url = ""
+            product.store_url = ""
+            product.resolution_status = "pending"
+            product.hash = product_hash(product.store, original_url)
+            stats.pending_resolutions += 1
+            logger.error(
+                "Product '{}' marked pending (url={}): {}",
+                product.title[:50], original_url, result.error,
+            )
+
         existing_product = self._dedup.find_existing_product(product)
         if existing_product is not None:
             product = existing_product

@@ -76,6 +76,9 @@ class DeduplicationService:
         if existing is not None:
             return existing
 
+        if not product.product_url:
+            return None
+
         existing = self._product_repo.find_by_url(product.product_url)
         return existing
 

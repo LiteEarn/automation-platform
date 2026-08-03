@@ -51,6 +51,38 @@ class AffiliateConfig(BaseModel):
     default_sub_id: str = Field(default="", description="Default sub-tracking ID")
 
 
+class QualityConfig(BaseModel):
+    """Quality Engine configuration."""
+
+    minimum_score: float = Field(default=70.0, description="Minimum overall score for a report to pass")
+    engine_version: str = Field(default="1.0.0", description="Quality engine version")
+    weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "canonical_url": 20.0,
+            "product_title": 15.0,
+            "price": 15.0,
+            "image": 10.0,
+            "store": 10.0,
+            "category": 5.0,
+            "promotion": 10.0,
+            "duplicate": 10.0,
+            "affiliate_eligibility": 5.0,
+        },
+        description="Validator weights (must sum to 100 for the default set)",
+    )
+
+
+class TelegramConfig(BaseModel):
+    """Telegram Publisher configuration."""
+
+    enabled: bool = Field(default=False, description="Enable Telegram publishing")
+    bot_token: str = Field(default="", description="Telegram bot token (secret, never committed)")
+    chat_id: str = Field(default="", description="Default destination chat/channel id")
+    parse_mode: str = Field(default="HTML", description="Telegram parse mode (HTML/Markdown)")
+    request_timeout: float = Field(default=15.0, description="HTTP request timeout in seconds")
+    max_retries: int = Field(default=3, description="Send retry count for the HTTP bot")
+
+
 class LoggingConfig(BaseModel):
     """Logging configuration settings."""
 
@@ -63,6 +95,8 @@ class AppConfig(BaseModel):
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     collectors: CollectorsConfig = Field(default_factory=CollectorsConfig)
     affiliate: AffiliateConfig = Field(default_factory=AffiliateConfig)
+    quality: QualityConfig = Field(default_factory=QualityConfig)
+    telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
 

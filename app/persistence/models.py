@@ -26,6 +26,9 @@ class ProductModel(Base):
     category: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     store: Mapped[str] = mapped_column(String(255), nullable=False)
     product_url: Mapped[str] = mapped_column(Text, nullable=False)
+    original_url: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    store_url: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    resolution_status: Mapped[str] = mapped_column(String(20), nullable=False, default="resolved")
     image_url: Mapped[str] = mapped_column(Text, nullable=False, default="")
     hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -105,3 +108,51 @@ class AffiliateLinkModel(Base):
 
     def __repr__(self) -> str:
         return f"<AffiliateLinkModel id={self.id} provider={self.provider!r}>"
+
+
+class TelegramPostModel(Base):
+    """SQLAlchemy model for the ``telegram_posts`` table."""
+
+    __tablename__ = "telegram_posts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    promotion_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("promotions.id"), nullable=False, index=True
+    )
+    chat_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    telegram_message_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    def __repr__(self) -> str:
+        return f"<TelegramPostModel id={self.id} promotion_id={self.promotion_id} status={self.status}>"
+
+
+class QualityReportModel(Base):
+    """SQLAlchemy model for the ``quality_reports`` table."""
+
+    __tablename__ = "quality_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    product_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=True, index=True
+    )
+    promotion_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("promotions.id"), nullable=True
+    )
+    overall_score: Mapped[float] = mapped_column(Float, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="invalid")
+    issues: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    warnings: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    minimum_score: Mapped[float] = mapped_column(Float, nullable=False, default=70.0)
+    engine_version: Mapped[str] = mapped_column(String(20), nullable=False, default="1.0.0")
+    validated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    def __repr__(self) -> str:
+        return f"<QualityReportModel id={self.id} product_id={self.product_id} score={self.overall_score}>"

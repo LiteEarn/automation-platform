@@ -24,5 +24,27 @@ affiliate:
   default_campaign: ""
   default_sub_id: ""
 
+quality:
+  minimum_score: 70
+  engine_version: "1.0.0"
+  weights:
+    canonical_url: 20
+    product_title: 15
+    price: 15
+    image: 10
+    store: 10
+    category: 5
+    promotion: 10
+    duplicate: 10
+    affiliate_eligibility: 5
+
+telegram:
+  enabled: false          # set true once a bot token is provided
+  bot_token: ""           # SECRET: never commit a real token
+  chat_id: ""             # default destination chat/channel id
+  parse_mode: HTML
+  request_timeout: 15.0
+  max_retries: 3
+
 logging:
   level: INFO

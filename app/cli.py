@@ -19,11 +19,23 @@ Usage::
     python -m app.cli affiliate detect https://amazon.com.br/dp/B0TEST
     python -m app.cli affiliate validate
     python -m app.cli affiliate validate --provider amazon
+    python -m app.cli quality run
+    python -m app.cli quality run --limit 50
+    python -m app.cli quality run --product-id 123
+    python -m app.cli quality stats
+    python -m app.cli quality report --product-id 123
+    python -m app.cli quality product 123
+    python -m app.cli telegram promo 123
+    python -m app.cli telegram promo 123 --chat-id "@channel"
+    python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"
+    python -m app.cli telegram send-due
+    python -m app.cli telegram status
 """
 
 from __future__ import annotations
 
 import typer
+from loguru import logger
 from rich.console import Console
 from rich.table import Table
 
@@ -661,6 +673,431 @@ def _display_generation_stats(stats) -> None:
         console.print(table)
 
     console.print("[bold green]Finished successfully.[/]\n")
+
+
+# ---------- Quality commands ----------
+
+quality_app = typer.Typer(help="Quality engine: validate products and promotions")
+app.add_typer(quality_app, name="quality")
+
+
+def _build_quality_service():
+    """Create a QualityEngine wired to the SQLite database."""
+    from app.persistence.repositories import (
+        SQLAlchemyProductRepository,
+        SQLAlchemyPromotionRepository,
+    )
+    from app.persistence.repositories_quality import SQLAlchemyQualityReportRepository
+    from app.quality.engine import QualityEngine
+    from app.quality.scoring import ScoringEngine
+    from app.quality.stats import QualityStatsService
+    from app.quality.validators import build_default_validators
+
+    init_db()
+    settings = get_settings()
+    product_repo = SQLAlchemyProductRepository()
+    promotion_repo = SQLAlchemyPromotionRepository()
+    report_repo = SQLAlchemyQualityReportRepository()
+
+    validators = build_default_validators(
+        product_repo=product_repo,
+        promotion_repo=promotion_repo,
+    )
+    scoring = ScoringEngine(weights=settings.quality.weights)
+    stats = QualityStatsService()
+    engine = QualityEngine(
+        validators,
+        scoring,
+        report_repo=report_repo,
+        minimum_score=settings.quality.minimum_score,
+        engine_version=settings.quality.engine_version,
+        stats_service=stats,
+    )
+    return engine, product_repo, promotion_repo
+
+
+def _index_promotions(promotions):
+    """Map product id to its most recent promotion (by collected_at)."""
+    from app.domain.entities.promotion import Promotion
+
+    by_product: dict[int, Promotion] = {}
+    for promo in promotions:
+        current = by_product.get(promo.product_id)
+        if current is None or promo.collected_at > current.collected_at:
+            by_product[promo.product_id] = promo
+    return by_product
+
+
+@quality_app.command()
+def run(
+    limit: int = typer.Option(None, "--limit", help="Validate at most N products"),
+    product_id: int = typer.Option(None, "--product-id", help="Validate a single product by ID"),
+) -> None:
+    """Validate all products and persist quality reports.
+
+    Examples:
+        automation quality run
+        automation quality run --limit 50
+        automation quality run --product-id 123
+    """
+    engine, product_repo, promotion_repo = _build_quality_service()
+
+    if product_id is not None:
+        products = [p for p in product_repo.find_all() if p.id == product_id]
+        if not products:
+            console.print(f"[red]Product {product_id} not found.[/]")
+            raise typer.Exit(code=1)
+    else:
+        products = product_repo.find_all()
+        if limit is not None and limit > 0:
+            products = products[:limit]
+
+    if not products:
+        console.print("[yellow]No products found to validate.[/]")
+        return
+
+    promotions = _index_promotions(promotion_repo.find_all())
+    console.print(f"\n[bold cyan]Validating {len(products)} products...[/]\n")
+
+    stats = engine.run(products, promotions_by_product=promotions)
+    _display_quality_run_summary(stats)
+
+
+@quality_app.command()
+def stats() -> None:
+    """Show quality statistics aggregated from stored reports."""
+    from app.persistence.repositories_quality import SQLAlchemyQualityReportRepository
+
+    init_db()
+    repo = SQLAlchemyQualityReportRepository()
+    reports = repo.find_all()
+
+    if not reports:
+        console.print("[yellow]No quality reports found. Run 'automation quality run' first.[/]")
+        return
+
+    total = len(reports)
+    scores = [r.overall_score for r in reports]
+    by_status = repo.count_by_status()
+    passed = sum(1 for r in reports if r.passes)
+    failed = total - passed
+
+    table = Table(title="Quality Statistics", show_header=True)
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", style="green", justify="right")
+    table.add_row("Total Reports", str(total))
+    table.add_row("Average Score", f"{sum(scores) / total:.2f}")
+    table.add_row("Highest Score", f"{max(scores):.2f}")
+    table.add_row("Lowest Score", f"{min(scores):.2f}")
+    table.add_row("Passing", str(passed))
+    table.add_row("Failing", str(failed))
+
+    for status, count in sorted(by_status.items()):
+        table.add_row(f"Reports ({status})", str(count))
+
+    console.print(table)
+
+
+@quality_app.command(name="report")
+def report(product_id: int = typer.Option(..., "--product-id", help="Product ID to inspect")) -> None:
+    """Show the latest stored quality report for a product.
+
+    Examples:
+        automation quality report --product-id 123
+    """
+    from app.persistence.repositories_quality import SQLAlchemyQualityReportRepository
+
+    init_db()
+    repo = SQLAlchemyQualityReportRepository()
+    latest = repo.find_latest_by_product(product_id)
+
+    if latest is None:
+        console.print(f"[yellow]No quality report found for product {product_id}.[/]")
+        return
+
+    _display_single_report(latest)
+
+
+@quality_app.command()
+def product(product_id: int = typer.Argument(help="Product ID to validate live")) -> None:
+    """Validate a single product live and show its report.
+
+    Examples:
+        automation quality product 123
+    """
+    engine, product_repo, promotion_repo = _build_quality_service()
+
+    products = [p for p in product_repo.find_all() if p.id == product_id]
+    if not products:
+        console.print(f"[red]Product {product_id} not found.[/]")
+        raise typer.Exit(code=1)
+
+    promotions = _index_promotions(promotion_repo.find_all())
+    report = engine.validate(products[0], promotions.get(product_id))
+    _display_single_report(report)
+
+
+def _display_quality_run_summary(stats) -> None:
+    """Display a quality validation run summary."""
+    console.print()
+    console.print(f"  {'Products validated':.<25} {stats.products_validated}")
+    console.print(f"  {'Average score':.<25} {stats.average_score}")
+    console.print(f"  {'Highest score':.<25} {stats.highest_score}")
+    console.print(f"  {'Lowest score':.<25} {stats.lowest_score}")
+    console.print(f"  {'Passing':.<25} [green]{stats.passed_count}[/]")
+    if stats.failed_count:
+        console.print(f"  {'Failing':.<25} [red]{stats.failed_count}[/]")
+    else:
+        console.print(f"  {'Failing':.<25} 0")
+    console.print(f"  {'Issues':.<25} {stats.issues_count}")
+    console.print(f"  {'Warnings':.<25} {stats.warnings_count}")
+    console.print(f"  {'Execution time':.<25} {stats.validation_time_ms / 1000:.2f}s")
+    console.print()
+
+    if stats.validator_metrics:
+        table = Table(title="Validator Metrics", show_header=True)
+        table.add_column("Validator", style="cyan")
+        table.add_column("Executions", justify="right")
+        table.add_column("Avg Time (ms)", justify="right")
+        table.add_column("Failures", justify="right")
+
+        for name, metric in sorted(stats.validator_metrics.items()):
+            table.add_row(name, str(metric.executions), f"{metric.avg_time_ms:.2f}", str(metric.failures))
+
+        console.print(table)
+
+    console.print("[bold green]Quality validation complete.[/]\n")
+
+
+def _display_single_report(report) -> None:
+    """Display a single quality report."""
+    status_color = {
+        "excellent": "green",
+        "good": "green",
+        "fair": "yellow",
+        "poor": "red",
+        "invalid": "red",
+    }.get(report.status.value, "white")
+    pass_text = "[green]PASS[/]" if report.passes else "[red]FAIL[/]"
+
+    table = Table(title=f"Quality Report — Product {report.product_id}", show_header=True)
+    table.add_column("Property", style="cyan")
+    table.add_column("Value")
+    table.add_row("Overall Score", f"{report.overall_score:.2f} / 100")
+    table.add_row("Status", f"[{status_color}]{report.status.value}[/]")
+    table.add_row("Minimum", f"{report.minimum_score:.2f}")
+    table.add_row("Result", pass_text)
+    table.add_row("Engine Version", report.engine_version)
+    table.add_row("Validated At", report.validated_at.strftime("%Y-%m-%d %H:%M:%S UTC"))
+    console.print(table)
+
+    if report.issues:
+        console.print("\n[bold red]Issues:[/]")
+        for issue in report.issues:
+            console.print(f"  [red]•[/] {issue}")
+
+    if report.warnings:
+        console.print("\n[bold yellow]Warnings:[/]")
+        for warning in report.warnings:
+            console.print(f"  [yellow]•[/] {warning}")
+
+    if report.checks:
+        check_table = Table(title="Validator Breakdown", show_header=True)
+        check_table.add_column("Validator", style="cyan")
+        check_table.add_column("Score", justify="right")
+        check_table.add_column("Passed")
+        check_table.add_column("Message")
+        for check in report.checks:
+            passed = "[green]yes[/]" if check.passed else "[red]no[/]"
+            check_table.add_row(check.validator, f"{check.score:.2f}", passed, check.message or "-")
+        console.print("\n")
+        console.print(check_table)
+
+    console.print()
+
+
+# ---------- Telegram commands ----------
+
+telegram_app = typer.Typer(help="Telegram Publisher: send and schedule promotion posts")
+app.add_typer(telegram_app, name="telegram")
+
+
+def _build_telegram_service():
+    """Create the Telegram publisher/scheduler wired to the database.
+
+    Uses a real HTTP bot when ``telegram.enabled`` is true and a bot token is
+    configured; otherwise falls back to a fake (dry-run) bot so the CLI never
+    crashes on an unconfigured setup.
+    """
+    from app.persistence.repositories_telegram import SQLAlchemyPostRepository
+    from app.telegram.providers.fake import FakeTelegramBot
+    from app.telegram.providers.requests_bot import HTTPTelegramBot
+    from app.telegram.services.publisher import TelegramPublisherService
+    from app.telegram.services.scheduler import PromoScheduler
+
+    init_db()
+    settings = get_settings()
+    cfg = settings.telegram
+    post_repo = SQLAlchemyPostRepository()
+
+    if cfg.enabled and cfg.bot_token:
+        bot = HTTPTelegramBot(
+            cfg.bot_token,
+            timeout=cfg.request_timeout,
+            max_retries=cfg.max_retries,
+        )
+    else:
+        bot = FakeTelegramBot()
+        logger.warning(
+            "Telegram not configured (telegram.enabled=false or empty bot_token); "
+            "using a fake dry-run bot"
+        )
+
+    publisher = TelegramPublisherService(
+        bot,
+        post_repo,
+        chat_id=cfg.chat_id,
+        parse_mode=cfg.parse_mode,
+    )
+    scheduler = PromoScheduler(publisher)
+    return publisher, scheduler
+
+
+def _load_promotion_with_product(promotion_id: int):
+    """Load a promotion and its product by promotion id, or ``(None, None)``."""
+    from app.persistence.repositories import (
+        SQLAlchemyProductRepository,
+        SQLAlchemyPromotionRepository,
+    )
+
+    init_db()
+    promo_repo = SQLAlchemyPromotionRepository()
+    product_repo = SQLAlchemyProductRepository()
+
+    promotion = next((p for p in promo_repo.find_all() if p.id == promotion_id), None)
+    if promotion is None:
+        return None, None
+    product = next((p for p in product_repo.find_all() if p.id == promotion.product_id), None)
+    return promotion, product
+
+
+def _parse_scheduled_at(value: str) -> datetime:
+    """Parse an ``--at`` value (``YYYY-MM-DD[ HH:MM[:SS]]``) into an aware UTC datetime."""
+    from datetime import datetime, timezone
+
+    text = value.strip().replace("T", " ")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(
+            f'Invalid --at value {value!r}; use "YYYY-MM-DD[ HH:MM[:SS]]" (UTC when no tz)'
+        ) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+@telegram_app.command("promo")
+def telegram_promo(
+    promotion_id: int = typer.Argument(help="Promotion ID to post"),
+    chat_id: str = typer.Option("", "--chat-id", help="Target chat/channel (overrides config)"),
+) -> None:
+    """Send a promotion post to Telegram immediately.
+
+    Examples:
+        automation telegram promo 123
+        automation telegram promo 123 --chat-id "@channel"
+    """
+    publisher, _ = _build_telegram_service()
+    promotion, product = _load_promotion_with_product(promotion_id)
+    if promotion is None:
+        console.print(f"[red]Promotion {promotion_id} not found.[/]")
+        raise typer.Exit(code=1)
+
+    console.print(f"\n[bold cyan]Publishing promotion {promotion_id} to Telegram...[/]\n")
+    post = publisher.publish(promotion, product=product, chat_id=chat_id)
+    _display_post_result(post)
+
+
+@telegram_app.command("schedule")
+def telegram_schedule(
+    promotion_id: int = typer.Argument(help="Promotion ID to schedule"),
+    at: str = typer.Option("", "--at", help='Send time "YYYY-MM-DD[ HH:MM[:SS]]" (UTC when no tz)'),
+    chat_id: str = typer.Option("", "--chat-id", help="Target chat/channel (overrides config)"),
+) -> None:
+    """Queue a promotion post to be sent later.
+
+    Examples:
+        automation telegram schedule 123 --at "2026-08-02 18:00"
+        automation telegram schedule 123
+    """
+    promotion, product = _load_promotion_with_product(promotion_id)
+    if promotion is None:
+        console.print(f"[red]Promotion {promotion_id} not found.[/]")
+        raise typer.Exit(code=1)
+
+    try:
+        scheduled_at = _parse_scheduled_at(at) if at else None
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"\n[bold cyan]Scheduling promotion {promotion_id}...[/]\n")
+
+    _, scheduler = _build_telegram_service()
+    post = scheduler.queue(
+        promotion,
+        product=product,
+        chat_id=chat_id,
+        scheduled_at=scheduled_at,
+    )
+    _display_post_result(post)
+
+
+@telegram_app.command("send-due")
+def telegram_send_due() -> None:
+    """Send every queued promotion post that is due."""
+    _, scheduler = _build_telegram_service()
+    console.print("\n[bold cyan]Dispatching due Telegram posts...[/]\n")
+    dispatched = scheduler.dispatch_due()
+
+    if not dispatched:
+        console.print("[yellow]No due posts to dispatch.[/]")
+        return
+
+    for post in dispatched:
+        _display_post_result(post)
+    console.print(f"\n[bold green]Dispatched {len(dispatched)} post(s).[/]\n")
+
+
+@telegram_app.command("status")
+def telegram_status() -> None:
+    """Show the tracked status of Telegram posts."""
+    from app.persistence.repositories_telegram import SQLAlchemyPostRepository
+
+    init_db()
+    repo = SQLAlchemyPostRepository()
+    counts = repo.count_by_status()
+    total = repo.count()
+
+    table = Table(title=f"Telegram Posts ({total})", show_header=True)
+    table.add_column("Status", style="cyan")
+    table.add_column("Count", style="green", justify="right")
+
+    for status in ("queued", "sending", "sent", "failed"):
+        table.add_row(status, str(counts.get(status, 0)))
+
+    console.print(table)
+
+
+def _display_post_result(post) -> None:
+    """Display the outcome of a single Telegram post."""
+    if post.status.value == "sent":
+        console.print(f"[green]Sent[/] post {post.id} to {post.chat_id} (message {post.telegram_message_id}).")
+    elif post.status.value == "queued":
+        when = post.scheduled_at.strftime("%Y-%m-%d %H:%M UTC") if post.scheduled_at else "when due"
+        console.print(f"[yellow]Queued[/] post {post.id} for {post.chat_id} ({when}).")
+    else:
+        console.print(f"[red]Failed[/] post {post.id} to {post.chat_id}: {post.error}")
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ import requests
 from loguru import logger
 
 from app.affiliate.models.affiliate_link import AffiliateLink, LinkStatus
+from app.services.canonical_url_resolver import AGGREGATOR_DOMAINS
 
 
 # Affiliate parameter names per provider (checked in final URL)
@@ -157,6 +158,12 @@ class ValidationService:
             result.error = "Empty affiliate URL"
             return result
 
+        # Validation operates exclusively on the canonical store URL.
+        # Links built from aggregator URLs are never validated/trusted.
+        if self._is_aggregator(link.original_url):
+            result.error = "Aggregator URL (not canonical store URL)"
+            return result
+
         start = time.monotonic()
         try:
             response = requests.head(
@@ -169,6 +176,10 @@ class ValidationService:
             result.http_status = response.status_code
             result.final_url = response.url
             result.redirect_count = len(response.history)
+
+            if self._is_aggregator(response.url):
+                result.error = "Redirected to aggregator domain"
+                return result
 
             result.param_present = self._check_affiliate_param(
                 response.url, link.provider
@@ -238,3 +249,13 @@ class ValidationService:
             if param in query_params and query_params[param][0]:
                 return True
         return False
+
+    @staticmethod
+    def _is_aggregator(url: str) -> bool:
+        """Return True if the URL points to a deal aggregator domain."""
+        if not url:
+            return False
+        host = (urlparse(url).hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        return host in AGGREGATOR_DOMAINS
