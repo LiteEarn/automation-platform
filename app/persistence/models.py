@@ -135,6 +135,40 @@ class TelegramPostModel(Base):
         return f"<TelegramPostModel id={self.id} promotion_id={self.promotion_id} status={self.status}>"
 
 
+class AffiliateCommissionModel(Base):
+    """SQLAlchemy model for the ``affiliate_commissions`` table."""
+
+    __tablename__ = "affiliate_commissions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    affiliate_link_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("affiliate_links.id"), nullable=True, index=True
+    )
+    product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("products.id"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    promotion_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("promotions.id"), nullable=True
+    )
+    post_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("telegram_posts.id"), nullable=True
+    )
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    currency: Mapped[str] = mapped_column(String(10), nullable=False, default="BRL")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    reference: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    def __repr__(self) -> str:
+        return (
+            f"<AffiliateCommissionModel id={self.id} provider={self.provider!r} "
+            f"amount={self.amount} status={self.status}>"
+        )
+
+
 class QualityReportModel(Base):
     """SQLAlchemy model for the ``quality_reports`` table."""
 

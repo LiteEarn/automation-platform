@@ -32,6 +32,12 @@ Usage::
     python -m app.cli telegram status
     python -m app.cli telegram scheduler run
     python -m app.cli telegram scheduler run --iterations 3 --interval 5
+    python -m app.cli commission add amazon --product-id 123 --amount 5.50
+    python -m app.cli commission add amazon --product-id 123 --amount 5.50 --status confirmed
+    python -m app.cli commission list
+    python -m app.cli commission list --provider amazon
+    python -m app.cli commission status 1 paid
+    python -m app.cli commission stats
 """
 
 from __future__ import annotations
@@ -926,6 +932,9 @@ app.add_typer(telegram_app, name="telegram")
 scheduler_app = typer.Typer(help="Promo Scheduler: automated dispatch of due posts")
 telegram_app.add_typer(scheduler_app, name="scheduler")
 
+commission_app = typer.Typer(help="Commission Tracker: record and report affiliate commissions")
+app.add_typer(commission_app, name="commission")
+
 
 def _build_telegram_service():
     """Create the Telegram publisher/scheduler wired to the database.
@@ -966,6 +975,16 @@ def _build_telegram_service():
     )
     scheduler = PromoScheduler(publisher)
     return publisher, scheduler
+
+
+def _build_commission_service():
+    """Create a CommissionTracker wired to the SQLite database."""
+    from app.affiliate.services.commission_tracker import CommissionTracker
+    from app.persistence.repositories_affiliate import SQLAlchemyAffiliateCommissionRepository
+
+    init_db()
+    repo = SQLAlchemyAffiliateCommissionRepository()
+    return CommissionTracker(repo, default_currency=get_settings().commission.default_currency)
 
 
 def _load_promotion_with_product(promotion_id: int):
@@ -1166,6 +1185,142 @@ def telegram_scheduler_run(
         raise typer.Exit(code=0)
 
     console.print(f"\n[bold green]Promo Scheduler finished {ticks} dispatch tick(s).[/]")
+
+
+# ---------- Commission commands ----------
+
+@commission_app.command("add")
+def commission_add(
+    provider: str = typer.Argument(help="Affiliate provider (e.g. amazon)"),
+    product_id: int = typer.Option(..., "--product-id", help="Product that earned the commission"),
+    amount: float = typer.Option(..., "--amount", help="Commission amount"),
+    affiliate_link_id: int = typer.Option(None, "--affiliate-link-id", help="Affiliate link id"),
+    promotion_id: int = typer.Option(None, "--promotion-id", help="Promotion id"),
+    post_id: int = typer.Option(None, "--post-id", help="Telegram post id"),
+    currency: str = typer.Option("", "--currency", help="Currency (defaults to config)"),
+    reference: str = typer.Option("", "--reference", help="Provider transaction reference (dedupe key)"),
+    status: str = typer.Option("pending", "--status", help="pending|confirmed|paid|voided"),
+) -> None:
+    """Record an affiliate commission.
+
+    Examples:
+        automation commission add amazon --product-id 123 --amount 5.50
+        automation commission add amazon --product-id 123 --amount 5.50 --status confirmed
+    """
+    from app.affiliate.models.affiliate_commission import CommissionStatus
+
+    try:
+        parsed_status = CommissionStatus(status.lower())
+    except ValueError:
+        console.print(f"[red]Invalid status {status!r}; use pending|confirmed|paid|voided.[/]")
+        raise typer.Exit(code=1)
+
+    tracker = _build_commission_service()
+    commission = tracker.record(
+        product_id=product_id,
+        provider=provider,
+        amount=amount,
+        affiliate_link_id=affiliate_link_id,
+        promotion_id=promotion_id,
+        post_id=post_id,
+        currency=currency,
+        status=parsed_status,
+        reference=reference,
+    )
+    console.print(
+        f"\n[green]Recorded[/] commission #{commission.id} — {commission.provider} "
+        f"{commission.amount:.2f} {commission.currency} ({commission.status.value})."
+    )
+
+
+@commission_app.command("list")
+def commission_list(
+    provider: str = typer.Option("", "--provider", help="Filter by provider"),
+    status: str = typer.Option("", "--status", help="Filter by status"),
+) -> None:
+    """List recorded commissions.
+
+    Examples:
+        automation commission list
+        automation commission list --provider amazon
+    """
+    tracker = _build_commission_service()
+    commissions = tracker.list(provider=provider, status=status)
+
+    if not commissions:
+        console.print("[yellow]No commissions recorded.[/]")
+        return
+
+    table = Table(title=f"Affiliate Commissions ({len(commissions)})", show_header=True)
+    table.add_column("ID", style="dim", justify="right")
+    table.add_column("Provider", style="cyan")
+    table.add_column("Product", justify="right")
+    table.add_column("Amount", style="green", justify="right")
+    table.add_column("Currency")
+    table.add_column("Status")
+    table.add_column("Reference", style="dim")
+
+    for c in commissions:
+        table.add_row(
+            str(c.id),
+            c.provider,
+            str(c.product_id),
+            f"{c.amount:.2f}",
+            c.currency,
+            c.status.value,
+            c.reference,
+        )
+    console.print(table)
+
+
+@commission_app.command("status")
+def commission_status(
+    commission_id: int = typer.Argument(help="Commission id"),
+    status: str = typer.Argument(help="pending|confirmed|paid|voided"),
+) -> None:
+    """Update a commission's status.
+
+    Example:
+        automation commission status 1 paid
+    """
+    from app.affiliate.models.affiliate_commission import CommissionStatus
+
+    try:
+        parsed_status = CommissionStatus(status.lower())
+    except ValueError:
+        console.print(f"[red]Invalid status {status!r}; use pending|confirmed|paid|voided.[/]")
+        raise typer.Exit(code=1)
+
+    tracker = _build_commission_service()
+    try:
+        commission = tracker.update_status(commission_id, parsed_status)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(code=1) from exc
+    console.print(
+        f"\n[green]Updated[/] commission #{commission.id} — status is now {commission.status.value}."
+    )
+
+
+@commission_app.command("stats")
+def commission_stats() -> None:
+    """Show a summary of recorded commissions.
+
+    Example:
+        automation commission stats
+    """
+    tracker = _build_commission_service()
+    summary = tracker.summary()
+
+    table = Table(title="Commission Tracker", show_header=True)
+    table.add_column("Status", style="cyan")
+    table.add_column("Count", style="green", justify="right")
+
+    for status in ("pending", "confirmed", "paid", "voided"):
+        table.add_row(status, str(summary["by_status"].get(status, 0)))
+    table.add_row("Total", str(summary["total"]))
+    console.print(table)
+    console.print(f"\n[bold]Confirmed + paid total: {summary['total_confirmed']:.2f} [/]")
 
 
 def _display_post_result(post) -> None:

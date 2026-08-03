@@ -56,10 +56,10 @@ automation-platform/
 │   │   ├── repositories/    # Abstract PostRepository interface
 │   │   └── services/        # formatter, publisher, scheduler, dispatcher
 │   ├── affiliate/           # Affiliate engine (providers, services, repositories)
-│   │   ├── models/          # AffiliateLink + AffiliateProgram entities
+│   │   ├── models/          # AffiliateLink + AffiliateProgram + AffiliateCommission
 │   │   ├── providers/       # AffiliateProvider contract + amazon/shopee/etc.
 │   │   ├── repositories/    # Abstract repository interfaces
-│   │   └── services/        # AffiliateService, link_generator, factory, stats
+│   │   └── services/        # AffiliateService, link_generator, commission_tracker, factory, stats
 │   ├── quality/             # Quality Engine (Module 03)
 │   │   ├── domain/          # QualityReport, QualityStatus, ValidationResult
 │   │   ├── validators/      # 9 independent Strategy-pattern checks
@@ -69,7 +69,7 @@ automation-platform/
 │   │   └── repositories/    # Abstract QualityReportRepository interface
 │   ├── persistence/         # SQLAlchemy implementation
 │   │   ├── database.py      # Engine & session management
-│   │   ├── models.py        # ORM models (incl. telegram_posts)
+│   │   ├── models.py        # ORM models (incl. telegram_posts, affiliate_commissions)
 │   │   ├── repositories.py  # Repository implementations
 │   │   ├── repositories_quality.py  # QualityReport SQLAlchemy repository
 │   │   └── repositories_telegram.py # Telegram post SQLAlchemy repository
@@ -228,6 +228,29 @@ telegram:
     max_iterations: null  # null = run until interrupted
 ```
 
+## Module 05 — Commission Tracker
+
+Records affiliate commissions (the MVP's "first commission") and reports what
+has been earned. A commission is tied to the affiliate link that drove it and
+optionally to the promotion / Telegram post. Recording is idempotent by
+provider `--reference`; statuses track the lifecycle
+(`pending`, `confirmed`, `paid`, `voided`).
+
+```bash
+python -m app.cli commission add amazon --product-id 123 --amount 5.50
+python -m app.cli commission add amazon --product-id 123 --amount 5.50 --status confirmed
+python -m app.cli commission list                # optionally --provider / --status
+python -m app.cli commission status 1 paid       # transition status
+python -m app.cli commission stats               # counts by status + confirmed/paid total
+```
+
+- **Persistence**: commissions are stored in `affiliate_commissions` with FKs
+  to the affiliate link, product, promotion and Telegram post where known.
+- **Idempotency**: passing the same `--reference` twice returns the existing
+  record instead of creating a duplicate.
+- **Configuration**: the default currency comes from the `commission`
+  config block (`default_currency`).
+
 ## Installation
 
 ```bash
@@ -277,6 +300,9 @@ telegram:
     interval_seconds: 60.0
     max_iterations: null      # null = run until interrupted
 
+commission:
+  default_currency: "BRL"     # currency for recorded commissions (Story-007)
+
 logging:
   level: INFO
 ```
@@ -319,6 +345,12 @@ python -m app.cli telegram status
 # Promo Scheduler
 python -m app.cli telegram scheduler run
 python -m app.cli telegram scheduler run --iterations 3 --interval 5
+
+# Commission Tracker
+python -m app.cli commission add amazon --product-id 123 --amount 5.50
+python -m app.cli commission list
+python -m app.cli commission status 1 paid
+python -m app.cli commission stats
 ```
 
 ## How to Create a New Collector

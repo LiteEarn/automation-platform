@@ -52,3 +52,6 @@ telegram:
 
 logging:
   level: INFO
+
+commission:
+  default_currency: "BRL"   # currency for recorded commissions (Story-007)

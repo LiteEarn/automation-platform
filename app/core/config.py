@@ -80,6 +80,12 @@ class TelegramSchedulerConfig(BaseModel):
     max_iterations: int | None = Field(default=None, description="Max dispatch ticks; None runs forever")
 
 
+class CommissionConfig(BaseModel):
+    """Commission Tracker configuration."""
+
+    default_currency: str = Field(default="BRL", description="Currency used when recording commissions")
+
+
 class TelegramConfig(BaseModel):
     """Telegram Publisher configuration."""
 
@@ -109,6 +115,7 @@ class AppConfig(BaseModel):
     affiliate: AffiliateConfig = Field(default_factory=AffiliateConfig)
     quality: QualityConfig = Field(default_factory=QualityConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
+    commission: CommissionConfig = Field(default_factory=CommissionConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Optional
 
+from app.affiliate.models.affiliate_commission import AffiliateCommission
 from app.affiliate.models.affiliate_link import AffiliateLink
 from app.affiliate.models.affiliate_program import AffiliateProgram
 
@@ -87,3 +88,43 @@ class AffiliateLinkRepository(ABC):
     @abstractmethod
     def delete_by_product(self, product_id: int) -> int:
         """Delete all affiliate links for a product. Returns count deleted."""
+
+
+class AffiliateCommissionRepository(ABC):
+    """Interface for affiliate commission persistence."""
+
+    @abstractmethod
+    def save(self, commission: AffiliateCommission) -> AffiliateCommission:
+        """Persist a new commission."""
+
+    @abstractmethod
+    def update(self, commission: AffiliateCommission) -> AffiliateCommission:
+        """Update an existing commission."""
+
+    @abstractmethod
+    def find_by_id(self, commission_id: int) -> Optional[AffiliateCommission]:
+        """Find a commission by its id."""
+
+    @abstractmethod
+    def find_by_reference(self, reference: str) -> Optional[AffiliateCommission]:
+        """Find a commission by its provider reference."""
+
+    @abstractmethod
+    def list(self, provider: str = "", status: str = "") -> list[AffiliateCommission]:
+        """List commissions, optionally filtered by provider and/or status."""
+
+    @abstractmethod
+    def find_all(self) -> list[AffiliateCommission]:
+        """Return all commissions."""
+
+    @abstractmethod
+    def count(self) -> int:
+        """Count total commissions."""
+
+    @abstractmethod
+    def count_by_status(self) -> dict[str, int]:
+        """Count commissions grouped by status."""
+
+    @abstractmethod
+    def sum_amount(self, statuses: list[str]) -> float:
+        """Sum the commission amounts for the given statuses."""
