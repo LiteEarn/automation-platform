@@ -5,7 +5,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from app.cli import app as cli_app
-from app.core.config import AppConfig, DatabaseConfig
+from app.core.config import AppConfig, DatabaseConfig, TelegramConfig, TelegramRulesConfig
 from app.domain.entities.product import Product
 from app.domain.entities.promotion import Promotion
 from app.persistence.database import init_db, reset_engine
@@ -17,10 +17,13 @@ from app.persistence.repositories import (
 runner = CliRunner()
 
 
-def _use_tmp_db(monkeypatch, tmp_path: Path) -> AppConfig:
+def _use_tmp_db(monkeypatch, tmp_path: Path, cfg: AppConfig | None = None) -> AppConfig:
     """Point both cli and database get_settings at a temp SQLite file."""
     reset_engine()
-    cfg = AppConfig(database=DatabaseConfig(path=str(tmp_path / "telegram.db")))
+    if cfg is None:
+        cfg = AppConfig(database=DatabaseConfig(path=str(tmp_path / "telegram.db")))
+    else:
+        cfg = cfg.model_copy(update={"database": DatabaseConfig(path=str(tmp_path / "telegram.db"))})
 
     import app.cli as cli_mod
     import app.core.config as config_mod
@@ -278,3 +281,62 @@ class TestTelegramHistoryCli:
         assert result.exit_code == 0, result.output
         assert f"promotion {promo.id}" in result.output
         assert "sent" in result.output
+
+
+def _cfg_with_rules(**rules_overrides) -> AppConfig:
+    rules = TelegramRulesConfig(**rules_overrides)
+    return AppConfig(telegram=TelegramConfig(rules=rules))
+
+
+class TestTelegramRulesCli:
+    def test_rules_show(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+
+        result = runner.invoke(cli_app, ["telegram", "rules"])
+
+        assert result.exit_code == 0, result.output
+        assert "Publication Rules" in result.output
+
+    def test_rules_check_approved(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+        _, promo = _seed_product_and_promotion()
+
+        result = runner.invoke(cli_app, ["telegram", "rules-check", str(promo.id)])
+
+        assert result.exit_code == 0, result.output
+        assert "Approved" in result.output
+
+    def test_rules_check_rejected_store(self, monkeypatch, tmp_path) -> None:
+        cfg = _cfg_with_rules(enabled=True, allowed_stores=["Magalu"])
+        _use_tmp_db(monkeypatch, tmp_path, cfg=cfg)
+        init_db()
+        _, promo = _seed_product_and_promotion()
+
+        result = runner.invoke(cli_app, ["telegram", "rules-check", str(promo.id)])
+
+        assert result.exit_code == 1, result.output
+        assert "Rejected" in result.output
+        assert "store" in result.output
+
+    def test_rules_check_not_found(self, monkeypatch, tmp_path) -> None:
+        _use_tmp_db(monkeypatch, tmp_path)
+        init_db()
+
+        result = runner.invoke(cli_app, ["telegram", "rules-check", "999"])
+
+        assert result.exit_code == 1
+        assert "not found" in result.output
+
+    def test_promo_blocked_by_rules(self, monkeypatch, tmp_path) -> None:
+        cfg = _cfg_with_rules(enabled=True, min_discount_percentage=80)
+        _use_tmp_db(monkeypatch, tmp_path, cfg=cfg)
+        init_db()
+        _, promo = _seed_product_and_promotion()
+
+        result = runner.invoke(cli_app, ["telegram", "promo", str(promo.id)])
+
+        assert result.exit_code == 1, result.output
+        assert "Rejected" in result.output or "rejected" in result.output.lower()
+        assert "discount" in result.output.lower()

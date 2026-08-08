@@ -51,6 +51,12 @@ telegram:
     max_iterations: null  # null = run until interrupted
   history:
     enabled: true         # record publication history events (Story-008)
+  rules:
+    enabled: true         # enforce publication rules (Story-009)
+    min_quality_score: 0  # only publish promotions at/above this score (0 = disabled)
+    min_discount_percentage: 0  # only publish at/above this discount% (0 = disabled)
+    allowed_stores: []    # empty = all stores allowed
+    allowed_categories: []  # empty = all categories allowed
 
 logging:
   level: INFO

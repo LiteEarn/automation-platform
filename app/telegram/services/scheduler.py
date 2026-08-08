@@ -35,6 +35,7 @@ class PromoScheduler:
         chat_id: str = "",
         scheduled_at: datetime | None = None,
         affiliate_url: str = "",
+        quality_score: float | None = None,
     ) -> PromotionPost:
         """Queue a promotion post to be sent at *scheduled_at*.
 
@@ -45,6 +46,8 @@ class PromoScheduler:
             scheduled_at: When the post becomes due. ``None`` queues it as
                 immediately due (dispatched on the next ``dispatch_due``).
             affiliate_url: Optional monetized affiliate URL to embed in the post.
+            quality_score: Latest product quality score, used by the publication
+                rules when they require a minimum.
 
         Returns:
             The persisted queued post.
@@ -55,6 +58,7 @@ class PromoScheduler:
             chat_id=chat_id,
             scheduled_at=scheduled_at,
             affiliate_url=affiliate_url,
+            quality_score=quality_score,
         )
         logger.debug(
             "Scheduled post id={} for promotion {} at {}",

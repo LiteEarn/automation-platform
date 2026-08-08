@@ -78,6 +78,32 @@ class TelegramHistoryConfig(BaseModel):
     enabled: bool = Field(default=True, description="Record publication history events")
 
 
+class TelegramRulesConfig(BaseModel):
+    """Publication Rules configuration (Story-009).
+
+    Only promotions approved by these rules may be published. A value of
+    ``0``/empty list disables that individual rule; an empty ``allowed_stores``
+    or ``allowed_categories`` means every store/category is permitted.
+    """
+
+    enabled: bool = Field(default=True, description="Enforce publication rules")
+    min_quality_score: float = Field(
+        default=0.0, ge=0.0, le=100.0, description="Minimum quality score to publish (0 = disabled)"
+    )
+    min_discount_percentage: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=100.0,
+        description="Minimum discount percentage to publish (0 = disabled)",
+    )
+    allowed_stores: list[str] = Field(
+        default_factory=list, description="Stores allowed to publish; empty = all"
+    )
+    allowed_categories: list[str] = Field(
+        default_factory=list, description="Categories allowed to publish; empty = all"
+    )
+
+
 class TelegramSchedulerConfig(BaseModel):
     """Promo Scheduler automated dispatch configuration."""
 
@@ -108,6 +134,10 @@ class TelegramConfig(BaseModel):
     history: TelegramHistoryConfig = Field(
         default_factory=TelegramHistoryConfig,
         description="Publication History audit settings",
+    )
+    rules: TelegramRulesConfig = Field(
+        default_factory=TelegramRulesConfig,
+        description="Publication Rules gating settings (Story-009)",
     )
 
 

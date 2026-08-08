@@ -51,10 +51,10 @@ automation-platform/
 │   │   ├── canonical_url_resolver.py   # Canonical URL resolution (STORY-003)
 │   │   └── url_resolution_strategies.py # Marketplace-specific strategies
 │   ├── telegram/            # Telegram Publisher (Module 04 / STORY-004) + Promo Scheduler (STORY-005)
-│   │   ├── models/          # PromotionPost entity + PostStatus + PublicationEvent (STORY-008)
+│   │   ├── models/          # PromotionPost entity + PostStatus + PublicationEvent (STORY-008) + PublicationDecision (STORY-009)
 │   │   ├── providers/       # TelegramBot contract, HTTP + fake bots
 │   │   ├── repositories/    # Abstract PostRepository + PublicationEventRepository interfaces
-│   │   └── services/        # formatter, publisher, scheduler, dispatcher, publication_history
+│   │   └── services/        # formatter, publisher, scheduler, dispatcher, publication_history (STORY-008), publication_rules (STORY-009)
 │   ├── affiliate/           # Affiliate engine (providers, services, repositories)
 │   │   ├── models/          # AffiliateLink + AffiliateProgram + AffiliateCommission
 │   │   ├── providers/       # AffiliateProvider contract + amazon/shopee/etc.
@@ -190,6 +190,8 @@ python -m app.cli telegram status                 # tracked statuses
 python -m app.cli telegram history                # publication history event log
 python -m app.cli telegram history --post-id 3    # history for one post
 python -m app.cli telegram history --promotion-id 5  # history for one promotion
+python -m app.cli telegram rules-check 5          # preview publication approval (STORY-009)
+python -m app.cli telegram rules                 # show configured publication rules
 python -m app.cli telegram scheduler run          # automated dispatch loop
 python -m app.cli telegram scheduler run --iterations 3 --interval 5
 ```
@@ -236,7 +238,21 @@ telegram:
     max_iterations: null  # null = run until interrupted
   history:
     enabled: true         # record publication history events (Story-008)
+  rules:
+    enabled: true         # enforce publication rules (Story-009)
+    min_quality_score: 0  # only publish promotions at/above this score
+    min_discount_percentage: 0  # only publish at/above this discount%
+    allowed_stores: []    # empty = all stores allowed
+    allowed_categories: []  # empty = all categories allowed
 ```
+
+- **Publication Rules (STORY-009)**: only promotions approved against the
+  configurable rules may be published. Rules: minimum quality score (from the
+  product's latest `QualityReport`), minimum discount percentage, allowed
+  stores and allowed categories (empty lists mean "any"). When a promotion
+  fails the rules, `telegram promo` / `telegram schedule` refuse it with the
+  reasons; `telegram rules-check <id>` previews the verdict. Gating is disabled
+  by default (all rule thresholds empty) and toggled via `telegram.rules.enabled`.
 
 ## Module 05 — Commission Tracker
 
@@ -353,6 +369,8 @@ python -m app.cli telegram promo 123
 python -m app.cli telegram schedule 123 --at "2026-08-02 18:00"
 python -m app.cli telegram send-due
 python -m app.cli telegram status
+python -m app.cli telegram rules            # show configured publication rules
+python -m app.cli telegram rules-check 123 # preview publication approval
 
 # Promo Scheduler
 python -m app.cli telegram scheduler run

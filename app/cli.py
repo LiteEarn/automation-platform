@@ -953,6 +953,7 @@ def _build_telegram_service():
     from app.telegram.providers.fake import FakeTelegramBot
     from app.telegram.providers.requests_bot import HTTPTelegramBot
     from app.telegram.services.publication_history import PublicationHistoryService
+    from app.telegram.services.publication_rules import PublicationRulesService
     from app.telegram.services.publisher import TelegramPublisherService
     from app.telegram.services.scheduler import PromoScheduler
 
@@ -978,12 +979,22 @@ def _build_telegram_service():
     if cfg.history.enabled:
         history = PublicationHistoryService(SQLAlchemyPublicationEventRepository())
 
+    rules = None
+    if cfg.rules.enabled:
+        rules = PublicationRulesService(
+            min_quality_score=cfg.rules.min_quality_score,
+            min_discount_percentage=cfg.rules.min_discount_percentage,
+            allowed_stores=cfg.rules.allowed_stores,
+            allowed_categories=cfg.rules.allowed_categories,
+        )
+
     publisher = TelegramPublisherService(
         bot,
         post_repo,
         chat_id=cfg.chat_id,
         parse_mode=cfg.parse_mode,
         history=history,
+        rules=rules,
     )
     scheduler = PromoScheduler(publisher)
     return publisher, scheduler
@@ -1031,6 +1042,16 @@ def _resolve_affiliate_url(product) -> str:
     return generator.resolve_affiliate_url(product)
 
 
+def _load_latest_quality_score(product) -> float | None:
+    """Load the latest quality score for a product, or ``None``."""
+    if product is None:
+        return None
+    from app.persistence.repositories_quality import SQLAlchemyQualityReportRepository
+
+    report = SQLAlchemyQualityReportRepository().find_latest_by_product(product.id)
+    return report.overall_score if report else None
+
+
 def _parse_scheduled_at(value: str) -> datetime:
     """Parse an ``--at`` value (``YYYY-MM-DD[ HH:MM[:SS]]``) into an aware UTC datetime."""
     from datetime import datetime, timezone
@@ -1058,6 +1079,8 @@ def telegram_promo(
         automation telegram promo 123
         automation telegram promo 123 --chat-id "@channel"
     """
+    from app.telegram.services.publication_rules import PublicationRejectedError
+
     publisher, _ = _build_telegram_service()
     promotion, product = _load_promotion_with_product(promotion_id)
     if promotion is None:
@@ -1065,12 +1088,20 @@ def telegram_promo(
         raise typer.Exit(code=1)
 
     console.print(f"\n[bold cyan]Publishing promotion {promotion_id} to Telegram...[/]\n")
-    post = publisher.publish(
-        promotion,
-        product=product,
-        chat_id=chat_id,
-        affiliate_url=_resolve_affiliate_url(product),
-    )
+    quality_score = _load_latest_quality_score(product)
+    try:
+        post = publisher.publish(
+            promotion,
+            product=product,
+            chat_id=chat_id,
+            affiliate_url=_resolve_affiliate_url(product),
+            quality_score=quality_score,
+        )
+    except PublicationRejectedError as exc:
+        console.print(f"[red]Publication rejected:[/]")
+        for reason in exc.decision.reasons:
+            console.print(f"  - {reason}")
+        raise typer.Exit(code=1)
     _display_post_result(post)
 
 
@@ -1086,6 +1117,8 @@ def telegram_schedule(
         automation telegram schedule 123 --at "2026-08-02 18:00"
         automation telegram schedule 123
     """
+    from app.telegram.services.publication_rules import PublicationRejectedError
+
     promotion, product = _load_promotion_with_product(promotion_id)
     if promotion is None:
         console.print(f"[red]Promotion {promotion_id} not found.[/]")
@@ -1099,13 +1132,21 @@ def telegram_schedule(
     console.print(f"\n[bold cyan]Scheduling promotion {promotion_id}...[/]\n")
 
     _, scheduler = _build_telegram_service()
-    post = scheduler.queue(
-        promotion,
-        product=product,
-        chat_id=chat_id,
-        scheduled_at=scheduled_at,
-        affiliate_url=_resolve_affiliate_url(product),
-    )
+    quality_score = _load_latest_quality_score(product)
+    try:
+        post = scheduler.queue(
+            promotion,
+            product=product,
+            chat_id=chat_id,
+            scheduled_at=scheduled_at,
+            affiliate_url=_resolve_affiliate_url(product),
+            quality_score=quality_score,
+        )
+    except PublicationRejectedError as exc:
+        console.print(f"[red]Publication rejected:[/]")
+        for reason in exc.decision.reasons:
+            console.print(f"  - {reason}")
+        raise typer.Exit(code=1)
     _display_post_result(post)
 
 
@@ -1196,6 +1237,65 @@ def telegram_history(
             event.created_at.strftime("%Y-%m-%d %H:%M UTC"),
         )
     console.print(table)
+
+
+@telegram_app.command("rules")
+def telegram_rules_show() -> None:
+    """Show the configured publication rules (Story-009).
+
+    Examples:
+        automation telegram rules
+    """
+    cfg = get_settings().telegram.rules
+    table = Table(title="Publication Rules", show_header=True)
+    table.add_column("Rule", style="cyan")
+    table.add_column("Value", style="green")
+    table.add_row("enabled", str(cfg.enabled))
+    table.add_row("min quality score", f"{cfg.min_quality_score:g}")
+    table.add_row("min discount %", f"{cfg.min_discount_percentage:g}")
+    table.add_row("allowed stores", ", ".join(cfg.allowed_stores) or "(any)")
+    table.add_row("allowed categories", ", ".join(cfg.allowed_categories) or "(any)")
+    console.print(table)
+
+
+@telegram_app.command("rules-check")
+def telegram_rules_check(
+    promotion_id: int = typer.Argument(help="Promotion ID to evaluate"),
+) -> None:
+    """Evaluate a promotion against the configured publication rules.
+
+    Examples:
+        automation telegram rules-check 123
+    """
+    from app.telegram.services.publication_rules import PublicationRulesService
+
+    cfg = get_settings().telegram.rules
+    if not cfg.enabled:
+        console.print("[yellow]Publication rules are disabled.[/]")
+        raise typer.Exit(code=1)
+
+    rules = PublicationRulesService(
+        min_quality_score=cfg.min_quality_score,
+        min_discount_percentage=cfg.min_discount_percentage,
+        allowed_stores=cfg.allowed_stores,
+        allowed_categories=cfg.allowed_categories,
+    )
+    promotion, product = _load_promotion_with_product(promotion_id)
+    if promotion is None:
+        console.print(f"[red]Promotion {promotion_id} not found.[/]")
+        raise typer.Exit(code=1)
+
+    quality_score = _load_latest_quality_score(product)
+    decision = rules.evaluate(promotion, product=product, quality_score=quality_score)
+
+    if decision.approved:
+        console.print(f"[green]Approved: promotion {promotion_id} can be published.[/]")
+        return
+
+    console.print(f"[red]Rejected: promotion {promotion_id} cannot be published.[/]")
+    for reason in decision.reasons:
+        console.print(f"  - {reason}")
+    raise typer.Exit(code=1)
 
 
 @scheduler_app.command("run")

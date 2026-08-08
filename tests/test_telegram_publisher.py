@@ -11,6 +11,10 @@ from app.telegram.models.publication_event import PublicationEvent
 from app.telegram.providers.fake import FakeTelegramBot
 from app.telegram.repositories.base import PostRepository, PublicationEventRepository
 from app.telegram.services.publication_history import PublicationHistoryService
+from app.telegram.services.publication_rules import (
+    PublicationRejectedError,
+    PublicationRulesService,
+)
 from app.telegram.services.publisher import TelegramPublisherService
 
 
@@ -379,3 +383,53 @@ class TestPublicationHistory:
         service.publish(_make_promotion(), _make_product())
         assert repo.count() == 1
         # No history service wired: the existing behavior is unchanged.
+
+
+class TestPublicationRules:
+    def _make_service_with_rules(self, **rules) -> tuple[TelegramPublisherService, _InMemoryPostRepo]:
+        repo = _InMemoryPostRepo()
+        rules_service = PublicationRulesService(**rules)
+        service = TelegramPublisherService(
+            FakeTelegramBot(),
+            repo,
+            chat_id="@default",
+            rules=rules_service,
+        )
+        return service, repo
+
+    def test_publish_rejects_when_rules_fail(self) -> None:
+        service, repo = self._make_service_with_rules(min_discount_percentage=90)
+        with pytest.raises(PublicationRejectedError):
+            service.publish(_make_promotion(discount_percentage=10))
+        assert repo.count() == 0
+
+    def test_publish_succeeds_when_rules_pass(self) -> None:
+        bot = FakeTelegramBot()
+        service, repo = self._make_service_with_rules(min_discount_percentage=10, min_quality_score=50)
+        service._bot = bot
+        post = service.publish(_make_promotion(discount_percentage=50), _make_product(), quality_score=80)
+        assert post.status == PostStatus.SENT
+        assert repo.count() == 1
+        assert len(bot.sent_messages) == 1
+
+    def test_queue_rejects_when_rules_fail(self) -> None:
+        service, repo = self._make_service_with_rules(allowed_stores=["Magalu"])
+        with pytest.raises(PublicationRejectedError):
+            service.queue_post(_make_promotion(), _make_product(store="Amazon"))
+        assert repo.count() == 0
+
+    def test_no_rules_does_not_restrict(self) -> None:
+        service, repo = _make_service()
+        post = service.queue_post(_make_promotion(discount_percentage=0))
+        assert post.status == PostStatus.QUEUED
+        assert repo.count() == 1
+
+    def test_rejection_is_independent_of_history(self) -> None:
+        bot = FakeTelegramBot()
+        event_repo = _InMemoryEventRepo()
+        rules = PublicationRulesService(min_discount_percentage=90)
+        service = TelegramPublisherService(bot, _InMemoryPostRepo(), chat_id="@default", history=PublicationHistoryService(event_repo), rules=rules)
+        with pytest.raises(PublicationRejectedError):
+            service.publish(_make_promotion(discount_percentage=10))
+        assert service._post_repo.count() == 0
+        assert event_repo.count() == 0

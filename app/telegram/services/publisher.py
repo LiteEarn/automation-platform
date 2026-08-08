@@ -19,6 +19,7 @@ from app.telegram.providers.base import TelegramBot
 from app.telegram.repositories.base import PostRepository
 from app.telegram.services.message_formatter import PromotionMessageFormatter
 from app.telegram.services.publication_history import PublicationHistoryService
+from app.telegram.services.publication_rules import PublicationRulesService
 
 
 def _utcnow() -> datetime:
@@ -36,6 +37,7 @@ class TelegramPublisherService:
         parse_mode: str = "HTML",
         formatter: PromotionMessageFormatter | None = None,
         history: PublicationHistoryService | None = None,
+        rules: PublicationRulesService | None = None,
     ) -> None:
         self._bot = bot
         self._post_repo = post_repo
@@ -43,6 +45,7 @@ class TelegramPublisherService:
         self._parse_mode = parse_mode
         self._formatter = formatter or PromotionMessageFormatter()
         self._history = history
+        self._rules = rules
 
     @property
     def bot(self) -> TelegramBot:
@@ -56,6 +59,7 @@ class TelegramPublisherService:
         chat_id: str = "",
         scheduled_at: datetime | None = None,
         affiliate_url: str = "",
+        quality_score: float | None = None,
     ) -> PromotionPost:
         """Create a post for a promotion and send or queue it.
 
@@ -66,10 +70,13 @@ class TelegramPublisherService:
             scheduled_at: When the post becomes due. A future value queues the
                 post; ``None`` or a past value sends it immediately.
             affiliate_url: Optional monetized affiliate URL to embed in the post.
+            quality_score: Latest product quality score, used by the publication
+                rules when they require a minimum.
 
         Returns:
             The persisted post with its final status.
         """
+        self._ensure_approved(promotion, product=product, quality_score=quality_score)
         if scheduled_at is not None and scheduled_at > _utcnow():
             return self.queue_post(
                 promotion,
@@ -77,6 +84,7 @@ class TelegramPublisherService:
                 chat_id=chat_id,
                 scheduled_at=scheduled_at,
                 affiliate_url=affiliate_url,
+                quality_score=quality_score,
             )
         return self.send_post(
             self._build_post(promotion, product, chat_id, affiliate_url)
@@ -89,6 +97,7 @@ class TelegramPublisherService:
         chat_id: str = "",
         scheduled_at: datetime | None = None,
         affiliate_url: str = "",
+        quality_score: float | None = None,
     ) -> PromotionPost:
         """Create and persist a queued post without sending it.
 
@@ -99,10 +108,13 @@ class TelegramPublisherService:
             scheduled_at: When the post becomes due; ``None`` means immediately
                 due (dispatched on the next ``send_due``).
             affiliate_url: Optional monetized affiliate URL to embed in the post.
+            quality_score: Latest product quality score, used by the publication
+                rules when they require a minimum.
 
         Returns:
             The persisted post in the ``queued`` state.
         """
+        self._ensure_approved(promotion, product=product, quality_score=quality_score)
         post = self._build_post(promotion, product, chat_id, affiliate_url)
         post.scheduled_at = scheduled_at
         post.status = PostStatus.QUEUED
@@ -180,6 +192,13 @@ class TelegramPublisherService:
         """Record a publication history event when a recorder is configured."""
         if self._history is not None and post.id is not None:
             self._history.record(post, status, detail=detail)
+
+    def _ensure_approved(
+        self, promotion: Promotion, product: Product | None, quality_score: float | None
+    ) -> None:
+        """Gate publication through the rules service, raising on rejection."""
+        if self._rules is not None:
+            self._rules.approve(promotion, product=product, quality_score=quality_score)
 
     def send_due(self, now: datetime | None = None) -> list[PromotionPost]:
         """Send every queued post that is due at or before *now*.
