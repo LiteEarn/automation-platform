@@ -21,8 +21,8 @@ affiliate commission.
 ## Current state
 
 - **Current Epic:** Epic 3 — Monetization MVP
-- **Current Story:** Story-008 — Publication History (status: 🟣 REVIEW)
-- **Next Story:** Story-009 — Publication Rules
+- **Current Story:** Story-009 — Publication Rules (status: 🟡 IN_PROGRESS)
+- **Next Story:** Story-010 — First Commission Validation
 - **Milestone:** M1 — First Affiliate Commission (Epics 0-3) ⬜ NOT COMPLETE
 
 ## Epics
@@ -44,8 +44,8 @@ affiliate commission.
 - **Story-005 — Promo Scheduler** ✅ DONE (PR 8da3131, 2026-08-02)
 - **Story-006 — Affiliate Link Generator** ✅ DONE (PR 29716e7, 2026-08-02)
 - **Story-007 — Commission Tracker** ✅ DONE (PR 59df017, 2026-08-02)
-- **Story-008 — Publication History** 🟣 REVIEW
-- **Story-009 — Publication Rules** ⬜ BACKLOG
+- **Story-008 — Publication History** ✅ DONE (PR 94ea0d9, 2026-08-02)
+- **Story-009 — Publication Rules** 🟡 IN_PROGRESS
 - **Story-010 — First Commission Validation** ⬜ BACKLOG
 
 ### Epic 4 — Web Console (post-MVP) ⬜ BACKLOG

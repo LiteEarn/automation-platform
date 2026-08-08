@@ -5,7 +5,7 @@
 
 ## Totals (verify with the test runner)
 
-- **Total tests:** `python -m pytest tests/ -q --collect-only -q` (last known: 433)
+- **Total tests:** `python -m pytest tests/ -q --collect-only -q` (last known: 457)
 - **Coverage:** `python -m pytest tests/ -q --cov=app --cov-report=term-missing` (last known: 79%)
 
 ## Per Story
@@ -17,6 +17,7 @@
 | Story-005 | 8da3131 | feature/promo-scheduler | 14 | 75% → 75% | ✅ |
 | Story-006 | 29716e7 | feature/affiliate-link-generator | 16 | 75% → 78% | ✅ |
 | Story-007 | 59df017 | feature/commission-tracker | 36 | 78% → 79% | ✅ |
+| Story-008 | 94ea0d9 | feature/publication-history | 24 | 79% → 79% | ✅ |
 
 ## Trend
 
