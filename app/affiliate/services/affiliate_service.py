@@ -23,6 +23,7 @@ from app.affiliate.services.provider_factory import ProviderFactory
 from app.affiliate.services.stats_service import AffiliateStatsService, GenerationStats
 from app.affiliate.services.error_handling import CircuitBreaker, RateLimiter, RetryExhaustedError
 from app.domain.entities.product import Product
+from app.services.canonical_url_resolver import AGGREGATOR_DOMAINS
 
 
 class AffiliateService:
@@ -75,8 +76,24 @@ class AffiliateService:
         Returns:
             List of generated AffiliateLink entities.
         """
+        if not product.store_url:
+            logger.warning(
+                "Product {} has no canonical store URL (resolution pending); "
+                "skipping affiliate generation",
+                product.id,
+            )
+            return []
+
+        if self._is_aggregator_url(product.store_url):
+            logger.warning(
+                "Product {} store URL is a deal aggregator ({}); "
+                "skipping affiliate generation",
+                product.id, product.store_url,
+            )
+            return []
+
         if providers is None:
-            providers = self._detect_providers(product.product_url)
+            providers = self._detect_providers(product.store_url)
             if not providers:
                 programs = self._program_repo.find_enabled()
                 providers = [p.provider for p in programs]
@@ -228,6 +245,18 @@ class AffiliateService:
         provider = self._detector.detect(url)
         return [provider] if provider else []
 
+    @staticmethod
+    def _is_aggregator_url(url: str) -> bool:
+        """Return True if the URL points to a deal aggregator domain."""
+        from urllib.parse import urlparse
+
+        if not url:
+            return False
+        host = (urlparse(url).hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        return host in AGGREGATOR_DOMAINS
+
     def _get_circuit_breaker(self, provider_name: str) -> CircuitBreaker:
         """Get or create circuit breaker for a provider."""
         if provider_name not in self._circuit_breakers:
@@ -288,7 +317,7 @@ class AffiliateService:
             return None
 
         # Resolve short URLs
-        original_url = product.product_url
+        original_url = product.store_url
         resolved_url = self._resolver.resolve(original_url)
 
         # Ensure provider is instantiated with program credentials
@@ -310,10 +339,12 @@ class AffiliateService:
             return None
 
         try:
-            # Create a temporary product with resolved URL for link generation
+            # Create a temporary product with resolved URL for link generation.
+            # Both product_url and store_url stay canonical (never original_url).
             if resolved_url != original_url:
                 product_data = product.model_dump()
                 product_data["product_url"] = resolved_url
+                product_data["store_url"] = resolved_url
                 product = Product(**product_data)
 
             link = provider.generate_link(product, campaign=campaign, sub_id=sub_id)

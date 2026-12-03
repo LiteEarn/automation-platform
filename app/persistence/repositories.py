@@ -26,6 +26,9 @@ def _product_to_entity(m: ProductModel) -> Product:
         category=m.category,
         store=m.store,
         product_url=m.product_url,
+        original_url=m.original_url,
+        store_url=m.store_url,
+        resolution_status=m.resolution_status,
         image_url=m.image_url,
         hash=m.hash,
         created_at=m.created_at,
@@ -78,6 +81,9 @@ class SQLAlchemyProductRepository(ProductRepository):
                 category=product.category,
                 store=product.store,
                 product_url=product.product_url,
+                original_url=product.original_url,
+                store_url=product.store_url,
+                resolution_status=product.resolution_status,
                 image_url=product.image_url,
                 hash=product.hash,
                 created_at=product.created_at,
@@ -101,6 +107,9 @@ class SQLAlchemyProductRepository(ProductRepository):
             model.category = product.category
             model.store = product.store
             model.product_url = product.product_url
+            model.original_url = product.original_url
+            model.store_url = product.store_url
+            model.resolution_status = product.resolution_status
             model.image_url = product.image_url
             model.updated_at = product.updated_at
             session.commit()
